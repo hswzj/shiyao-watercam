@@ -10,7 +10,7 @@
 
 - **双水印样式**：施工记录样式（信息带）、打卡样式（角标），白/黑两套配色，可切换横竖构图。
 - **地址格式化**：按 `市 + 县(区) + 路 + 门牌号 + 公司名 + 附近` 输出，例如 `衡水市冀州区纬二路6号世耀工程附近`；同一时刻只保留**最近的一个地点**，不会把两个 POI 连成一句。
-- **定位**：系统 `LocationManager` 取经纬度；逆地理优先用系统 `Geocoder`，字段不足时回退到 BigDataCloud，全部失败才显示"正在定位"。
+- **定位**：系统 `LocationManager` 取经纬度；逆地理优先用系统 `Geocoder`，字段不足时回退到 BigDataCloud，全部失败才显示“正在定位”。
 - **天气**：Open-Meteo 为主，wttr.in 备用，取温度与天气现象。
 - **拍摄**：前后摄切换、闪光灯、拍后确认页（√ 保存 / × 重拍）。
 - **可调项**：水印位置（九宫格）、字号、透明度、纸张比例、工程名文字。
@@ -31,6 +31,7 @@ res/
   values/                     字符串与主题
 build.sh                      原构建脚本（build-tools 34 / android-34）
 build_local.sh                本机可用构建脚本（build-tools 33 / android-33）
+.github/workflows/            GitHub Actions 构建流水线
 ```
 
 ## 构建
@@ -48,18 +49,32 @@ build_local.sh                本机可用构建脚本（build-tools 33 / androi
 ./build_local.sh 我的签名包.apk          # 或指定输出文件名
 ```
 
-签名：脚本读取根目录的 `wmkey.jks`（alias `wmcam`）。**签名密钥不入库**，自行构建请生成自己的 keystore 并修改 `build_local.sh` 第 6 步的 `--ks`、`--ks-pass`、`--key-pass`、`--ks-key-alias`。
+签名：脚本读取根目录的 `wmkey.jks`（alias `wmcam`）。**签名密钥不入库**；自行构建请生成自己的 keystore，并通过环境变量指定：`KS_PATH`、`KS_PASS`、`KEY_PASS`、`KEY_ALIAS`。密钥缺失时脚本仍会完成打包，但产物未签名、不能安装。
+
+## 持续集成
+
+`.github/workflows/build-apk.yml`：推送 `v*` 标签或手动触发（Actions → Build APK → Run workflow）时，在 `ubuntu-latest` 上安装 JDK 11、build-tools 33.0.2、android-33，执行 `build_local.sh` 出包；产物上传到 Actions Artifacts，打标签时再自动创建 Release 并附上 APK。
+
+签名需要仓库 Secrets（Settings → Secrets and variables → Actions）：
+
+| Secret | 内容 |
+| --- | --- |
+| `KEYSTORE_BASE64` | `base64 -w0 wmkey.jks` 的输出 |
+| `KS_PASS` | keystore 口令 |
+| `KEY_PASS` | key 口令（与上面相同可省略，脚本会回退到 `KS_PASS`） |
+
+没配密钥流水线也能跑通，只是产出未签名 APK，不能直接安装。标签名建议与 `build_local.sh`、`AndroidManifest.xml` 里的 versionName 对齐。
 
 ## 使用
 
 1. 授予相机与定位权限（仅使用期间允许定位）。
 2. 设置中填写工程名称，选择水印样式、位置与配色。
-3. 回到取景界面，等地址行不再显示"正在定位"后按下快门。
+3. 回到取景界面，等地址行不再显示“正在定位”后按下快门。
 4. 确认页点 √ 保存，成片写入 `Pictures/水印相机/WM_yyyyMMdd_HHmmss.jpg`。
 
 ## 已知限制
 
-- 地址精确到路名/门牌号取决于系统逆地理返回的字段。部分机型在同一坐标只返回"省+市+区+镇+兴趣点"，此时会退化为 `市 + 区 + 兴趣点 + 附近`，这是数据源限制，非应用 bug。
+- 地址精确到路名/门牌号取决于系统逆地理返回的字段。部分机型在同一坐标只返回“省+市+区+镇+兴趣点”，此时会退化为 `市 + 区 + 兴趣点 + 附近`，这是数据源限制，非应用 bug。
 - 省电模式下后台定位可能被系统限制，建议现场保持应用在前台。
 
 ## 许可
