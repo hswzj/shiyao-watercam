@@ -23,11 +23,15 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: 安装 Android SDK 命令行工具
-        uses: android-actions/setup-android@v3
-
-      - name: 安装 build-tools 33.0.2 与 android-33
-        run: sdkmanager --install "platforms;android-33" "build-tools;33.0.2"
+      - name: 安装 Android SDK 组件
+        run: |
+          SDK_ROOT="${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}"
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT"
+          SM="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+          [ -x "$SM" ] || SM="sdkmanager"
+          yes | "$SM" --sdk_root="$SDK_ROOT" --licenses > /dev/null 2>&1 || true
+          "$SM" --sdk_root="$SDK_ROOT" --install "platforms;android-33" "build-tools;33.0.2"
+          "$SDK_ROOT/build-tools/33.0.2/aapt2" version
 
       # 编译回到 JDK 11，与本地构建环境保持一致
       - name: 切换编译用 JDK 11
