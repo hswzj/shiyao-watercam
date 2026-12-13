@@ -2,14 +2,26 @@
 # 本机构建脚本：与原始 build.sh 流程一致，仅调整 SDK 路径与 build-tools/platform 版本
 set -e
 
-export JAVA_HOME=$HOME/jdk-11.0.24+8
+# JDK：优先用当前 JAVA_HOME（CI 里由 setup-java 提供），否则回退到本机 JDK 11
+if [ ! -x "${JAVA_HOME:-}/bin/javac" ]; then
+  export JAVA_HOME=$HOME/jdk-11.0.24+8
+fi
 export PATH=$JAVA_HOME/bin:$PATH
-SDK=$HOME/android-sdk
-BT=$SDK/build-tools/33.0.2
-ANDROID_JAR=$SDK/platforms/android-33/android.jar
+
+# SDK：优先用环境变量，便于 CI 与本地共用同一脚本
+SDK=${ANDROID_SDK_ROOT:-${ANDROID_HOME:-$HOME/android-sdk}}
+BT=${BUILD_TOOLS_DIR:-$SDK/build-tools/33.0.2}
+PLATFORM_DIR=${PLATFORM_DIR:-$SDK/platforms/android-33}
+ANDROID_JAR=$PLATFORM_DIR/android.jar
 SRC=$(cd "$(dirname "$0")" && pwd)
 OUT=$SRC/build
 APK_OUT=${1:-$SRC/世耀工程相机-v10.7.apk}
+
+# 签名：密钥缺失时输出未签名包（CI 未配置 secrets 时走这条）
+KS=${KS_PATH:-$SRC/wmkey.jks}
+KS_PASS=${KS_PASS:-wmcam123}
+KEY_PASS=${KEY_PASS:-$KS_PASS}
+KEY_ALIAS=${KEY_ALIAS:-wmcam}
 
 rm -rf "$OUT"
 mkdir -p "$OUT/compiled" "$OUT/gen" "$OUT/classes" "$OUT/dex"
@@ -47,11 +59,15 @@ cd "$OUT/dex" && zip -q "$OUT/base.apk" classes.dex && cd "$OUT"
 "$BT/zipalign" -f -p 4 "$OUT/base.apk" "$OUT/aligned.apk"
 
 echo "[6/6] 签名"
-"$BT/apksigner" sign \
-  --ks "$SRC/wmkey.jks" --ks-pass pass:wmcam123 --key-pass pass:wmcam123 \
-  --ks-key-alias wmcam \
-  --out "$APK_OUT" "$OUT/aligned.apk"
-
-"$BT/apksigner" verify --print-certs "$APK_OUT" | head -5
+if [ -f "$KS" ]; then
+  "$BT/apksigner" sign \
+    --ks "$KS" --ks-pass pass:"$KS_PASS" --key-pass pass:"$KEY_PASS" \
+    --ks-key-alias "$KEY_ALIAS" \
+    --out "$APK_OUT" "$OUT/aligned.apk"
+  "$BT/apksigner" verify --print-certs "$APK_OUT" | head -5
+else
+  cp "$OUT/aligned.apk" "$APK_OUT"
+  echo "未找到签名密钥 $KS，输出未签名 APK（只能用于校验产物，不能安装）"
+fi
 ls -lh "$APK_OUT"
 echo "构建完成: $APK_OUT"
