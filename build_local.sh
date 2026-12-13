@@ -16,6 +16,11 @@ ANDROID_JAR=$PLATFORM_DIR/android.jar
 SRC=$(cd "$(dirname "$0")" && pwd)
 OUT=$SRC/build
 APK_OUT=${1:-$SRC/世耀工程相机-v10.7.apk}
+# 输出路径统一转成绝对路径：脚本中途会 cd 到 build/ 目录
+case "$APK_OUT" in
+  /*) ;;
+  *) APK_OUT="$SRC/$APK_OUT" ;;
+esac
 
 # 签名：密钥缺失时输出未签名包（CI 未配置 secrets 时走这条）
 KS=${KS_PATH:-$SRC/wmkey.jks}
