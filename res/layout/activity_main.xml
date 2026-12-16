@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
     android:id="@+id/root"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
@@ -42,28 +43,24 @@
             android:textSize="14sp"
             android:textStyle="bold" />
 
-        <ImageView
+        <com.xiaohuang.watercam.IconBtn
             android:id="@+id/btnFlash"
-            android:layout_width="42dp"
-            android:layout_height="42dp"
-            android:layout_marginRight="18dp"
-            android:background="@drawable/btn_circle"
+            android:contentDescription="闪光灯"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginRight="10dp"
             android:elevation="4dp"
-            android:padding="9dp"
-            android:scaleType="fitCenter"
-            android:src="@drawable/ic_flash"
-            android:tint="#FFFFFF" />
+            app:ib_icon="@drawable/ic_flash"
+            app:ib_label="闪光灯" />
 
-        <ImageView
+        <com.xiaohuang.watercam.IconBtn
             android:id="@+id/btnSettings"
-            android:layout_width="42dp"
-            android:layout_height="42dp"
-            android:background="@drawable/btn_circle"
+            android:contentDescription="设置"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
             android:elevation="4dp"
-            android:padding="9dp"
-            android:scaleType="fitCenter"
-            android:src="@drawable/ic_gear"
-            android:tint="#FFFFFF" />
+            app:ib_icon="@drawable/ic_gear"
+            app:ib_label="设置" />
     </LinearLayout>
 
     <LinearLayout
@@ -360,6 +357,16 @@
             android:textSize="10sp" />
     </LinearLayout>
 
+    <!-- 拍完冻结刚才那一帧：尺寸与取景框完全一致，界面不发生任何位移 -->
+    <ImageView
+        android:id="@+id/confirmShot"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="#FF000000"
+        android:contentDescription="拍摄结果预览"
+        android:scaleType="fitCenter"
+        android:visibility="gone" />
+
     <LinearLayout
         android:id="@+id/leftBar"
         android:layout_width="70dp"
@@ -382,39 +389,129 @@
         android:paddingTop="14dp"
         android:background="@drawable/bg_bottom_fade">
 
-        <ImageView
+        <com.xiaohuang.watercam.IconBtn
             android:id="@+id/btnSwitch"
-            android:layout_width="60dp"
-            android:layout_height="60dp"
-            android:background="@drawable/btn_circle"
+            android:contentDescription="切换前后摄像头"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
             android:elevation="4dp"
-            android:padding="15dp"
-            android:scaleType="fitCenter"
-            android:src="@drawable/ic_camera_flip"
-            android:tint="#FFFFFF" />
+            app:ib_icon="@drawable/ic_camera_flip"
+            app:ib_label="切换" />
 
         <View
             android:id="@+id/btnShutter"
-            android:layout_width="76dp"
-            android:layout_height="76dp"
-            android:layout_marginLeft="34dp"
-            android:layout_marginRight="34dp"
+            android:contentDescription="拍照快门"
+            android:layout_width="74dp"
+            android:layout_height="74dp"
+            android:layout_marginLeft="26dp"
+            android:layout_marginRight="26dp"
             android:elevation="8dp"
             android:background="@drawable/btn_shutter" />
 
-        <ImageView
+        <com.xiaohuang.watercam.IconBtn
             android:id="@+id/btnShare"
-            android:layout_width="60dp"
-            android:layout_height="60dp"
+            android:contentDescription="分享照片"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
             android:alpha="0.45"
-            android:background="@drawable/btn_circle"
             android:elevation="4dp"
             android:enabled="false"
-            android:padding="15dp"
-            android:scaleType="fitCenter"
-            android:src="@drawable/ic_share"
-            android:tint="#FFFFFF" />
+            app:ib_icon="@drawable/ic_share"
+            app:ib_label="分享" />
     </LinearLayout>
+
+    <!-- 确认条：重拍 | 确认 | 分享，位置和普通底栏完全重合 -->
+    <LinearLayout
+        android:id="@+id/confirmBar"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_gravity="bottom"
+        android:background="@drawable/bg_bottom_fade"
+        android:baselineAligned="false"
+        android:gravity="center"
+        android:orientation="horizontal"
+        android:paddingTop="14dp"
+        android:paddingBottom="30dp"
+        android:visibility="gone">
+
+        <com.xiaohuang.watercam.IconBtn
+            android:id="@+id/btnRetake"
+            android:contentDescription="重新拍照"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:elevation="4dp"
+            app:ib_icon="@drawable/ic_retake"
+            app:ib_label="重拍" />
+
+        <LinearLayout
+            android:id="@+id/btnConfirm"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginLeft="26dp"
+            android:layout_marginRight="26dp"
+            android:background="@android:color/transparent"
+            android:clickable="true"
+            android:contentDescription="确认保存"
+            android:focusable="true"
+            android:gravity="center_horizontal"
+            android:orientation="vertical">
+
+            <FrameLayout
+                android:id="@+id/btnConfirmCircle"
+                android:layout_width="74dp"
+                android:layout_height="74dp"
+                android:background="@drawable/bg_accept"
+                android:elevation="8dp">
+
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
+                    android:gravity="center"
+                    android:includeFontPadding="false"
+                    android:text="✓"
+                    android:textColor="#FFFFFF"
+                    android:textSize="34sp"
+                    android:textStyle="bold" />
+            </FrameLayout>
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="5dp"
+                android:includeFontPadding="false"
+                android:shadowColor="#CC000000"
+                android:shadowDy="1"
+                android:shadowRadius="3"
+                android:text="确认保存"
+                android:textColor="#FFFFFF"
+                android:textSize="9.5sp" />
+        </LinearLayout>
+
+        <com.xiaohuang.watercam.IconBtn
+            android:id="@+id/btnShareNow"
+            android:contentDescription="保存并分享"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:elevation="4dp"
+            app:ib_icon="@drawable/ic_share"
+            app:ib_label="分享" />
+    </LinearLayout>
+
+    <TextView
+        android:id="@+id/zoomBadge"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="top|center_horizontal"
+        android:layout_marginTop="72dp"
+        android:background="@drawable/bg_panel"
+        android:includeFontPadding="false"
+        android:paddingLeft="12dp"
+        android:paddingRight="12dp"
+        android:paddingTop="5dp"
+        android:paddingBottom="5dp"
+        android:textColor="#FFFFFF"
+        android:textSize="13sp"
+        android:visibility="gone" />
 
     <TextView
         android:id="@+id/hint"

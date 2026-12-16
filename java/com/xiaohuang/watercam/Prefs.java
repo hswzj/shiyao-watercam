@@ -49,7 +49,7 @@ public class Prefs {
         p.sizeRecord = sp.getInt("sizeRecord", p.size);
         p.sizePunch = sp.getInt("sizePunch", p.size);
         p.aspect = sp.getInt("aspect", 0);
-        p.confirmShot = sp.getBoolean("confirmShot", false);
+        p.confirmShot = sp.getBoolean("confirmShot", true);
         p.theme = sp.getInt("theme", 1);
         // 老用户之前存的是橙色/开确认；这一版统一改回默认：蓝配色 + 不弹确认
         // 用一个标记只迁移一次，之后用户自己改的选择不会被覆盖
@@ -59,6 +59,14 @@ public class Prefs {
             sp.edit().putBoolean("cfgDefaultV2", true)
                     .putInt("theme", 1)
                     .putBoolean("confirmShot", false)
+                    .apply();
+        }
+        // v11：拍完改成“就地确认”（画面不跳，快门变确认键），默认开启确认
+        // 只迁移一次，之后用户自己改的选择不会被覆盖
+        if (!sp.getBoolean("cfgDefaultV3", false)) {
+            p.confirmShot = true;
+            sp.edit().putBoolean("cfgDefaultV3", true)
+                    .putBoolean("confirmShot", true)
                     .apply();
         }
         p.style = sp.getInt("style", 0);

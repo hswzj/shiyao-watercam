@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <declare-styleable name="IconBtn">
+        <attr name="ib_icon" format="reference" />
+        <attr name="ib_label" format="string" />
+        <attr name="ib_showLabel" format="boolean" />
+    </declare-styleable>
+</resources>
