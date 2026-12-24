@@ -26,7 +26,7 @@ BT=$SDK/build-tools/34.0.0
 ANDROID_JAR=$SDK/platforms/android-34/android.jar
 SRC=$(cd "$(dirname "$0")" && pwd)
 OUT=$SRC/build
-APK_OUT=${1:-$SRC/水印相机_v12.4.apk}
+APK_OUT=${1:-$SRC/水印相机_v12.5.apk}
 
 # Windows Git Bash 下的原生 javac 不认 /d/... 路径，统一转成 Windows 路径
 if command -v cygpath >/dev/null 2>&1; then
@@ -63,8 +63,8 @@ echo "[2/6] 链接资源与清单"
   --java "$OUT/gen" \
   --min-sdk-version 24 \
   --target-sdk-version 34 \
-  --version-code 124 \
-  --version-name 12.4 \
+  --version-code 125 \
+  --version-name 12.5 \
   "$OUT/compiled/res.zip"
 
 echo "[3/6] 编译 Java"

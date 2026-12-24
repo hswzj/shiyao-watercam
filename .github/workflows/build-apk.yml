@@ -85,6 +85,7 @@ jobs:
           name: ${{ github.ref_type == 'tag' && github.ref_name || format('v{0}', env.VERSION) }}
           body: |
             世耀工程相机 v${{ env.VERSION }}（versionCode ${{ env.VERSION_CODE }}）
+            - v12.5：打开应用自动检测延后并静默重试一次，提升冷启动更新检测成功率
             - v12.4：改为应用内自下载更新包，修复部分手机系统下载管理器卡在「正在下载」导致不弹安装器的问题
             - 修复 v12.1 在 Android 13+ 上动态注册下载广播导致的启动崩溃
             - 打开自动检测 GitHub 新版本，显示更新日志，由用户决定是否下载安装
@@ -102,6 +103,7 @@ jobs:
           name: ${{ github.ref_type == 'tag' && github.ref_name || format('v{0}', env.VERSION) }}
           body: |
             世耀工程相机 v${{ env.VERSION }}（versionCode ${{ env.VERSION_CODE }}）
+            - v12.5：打开应用自动检测延后并静默重试一次，提升冷启动更新检测成功率
             - v12.4：改为应用内自下载更新包，修复部分手机系统下载管理器卡在「正在下载」导致不弹安装器的问题
             - 修复 v12.1 在 Android 13+ 上动态注册下载广播导致的启动崩溃
             - 打开自动检测 GitHub 新版本，显示更新日志，由用户决定是否下载安装

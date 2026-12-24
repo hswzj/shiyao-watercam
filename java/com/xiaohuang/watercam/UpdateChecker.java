@@ -44,8 +44,8 @@ public final class UpdateChecker {
         HttpURLConnection conn = null;
         try {
             conn = (HttpURLConnection) new URL(API_URL).openConnection();
-            conn.setConnectTimeout(5000);
-            conn.setReadTimeout(8000);
+            conn.setConnectTimeout(10000);
+            conn.setReadTimeout(15000);
             conn.setRequestMethod("GET");
             conn.setRequestProperty("Accept", "application/vnd.github+json");
             conn.setRequestProperty("User-Agent", "WaterCam-Update/1.0");

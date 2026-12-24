@@ -143,6 +143,7 @@ public class MainActivity extends Activity implements TextureView.SurfaceTexture
     /** GitHub 自动更新：静默检测，由用户决定是否下载安装 */
     private boolean updateChecking = false;
     private boolean updateDialogOpen = false;
+    private int updateAutoRetries = 0;
 
     private final Runnable clock = new Runnable() {
         @Override
@@ -283,8 +284,13 @@ public class MainActivity extends Activity implements TextureView.SurfaceTexture
         applyPinnedPlace();
         refreshWatermarkPreview();
 
-        // 打开应用后台静默检查 GitHub 新版本，有新版才弹窗
-        checkUpdate(false);
+        // 打开应用后台静默检查 GitHub 新版本，有新版才弹窗；稍等启动与网络就绪再查
+        ui.postDelayed(new Runnable() {
+            @Override
+            public void run() {
+                checkUpdate(false);
+            }
+        }, 1500);
     }
 
     /** 把已保存的常用厂区锁定交给定位模块 */
@@ -2177,9 +2183,20 @@ public class MainActivity extends Activity implements TextureView.SurfaceTexture
                         updateChecking = false;
                         if (isFinishing() || isDestroyed()) return;
                         if (rel == null) {
-                            if (manual) toast("检查更新失败，请检查网络后重试", 2500);
+                            if (manual) {
+                                toast("检查更新失败，请检查网络后重试", 2500);
+                            } else if (updateAutoRetries < 1) {
+                                updateAutoRetries++;
+                                ui.postDelayed(new Runnable() {
+                                    @Override
+                                    public void run() {
+                                        checkUpdate(false);
+                                    }
+                                }, 8000);
+                            }
                             return;
                         }
+                        updateAutoRetries = 0;
                         if (UpdateChecker.compareVersion(rel.version, current) <= 0) {
                             if (manual) toast("已经是最新版本 v" + current, 2200);
                             return;
