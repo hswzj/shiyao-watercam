@@ -3,7 +3,7 @@
 一款轻量的 Android 水印相机：按下快门即在照片上烧录**天气、经纬度、地址、工程名称与时间**水印，用于施工记录、工程打卡、现场取证。
 
 - 包名：`com.xiaohuang.watercam`
-- 版本：12.1（versionCode 121）
+- 版本：12.2（versionCode 122）
 - 最低支持：Android 7.0（API 24），targetSdk 34
 
 ## 功能
@@ -22,7 +22,7 @@
 ## 目录结构
 
 ```
-AndroidManifest.xml           清单（权限、启动 Activity，v12.1 / versionCode 121）
+AndroidManifest.xml           清单（权限、启动 Activity，v12.2 / versionCode 122）
 java/com/xiaohuang/watercam/
   MainActivity.java           相机控制、变焦、横竖屏取景布局、拍照保存、UI 交互、更新流程
   UpdateChecker.java          GitHub Releases 版本检测、更新日志解析与版本比较
@@ -50,7 +50,7 @@ build_local.sh                本机/CI 通用构建脚本（默认 build-tools 
 
 ```bash
 # 按本机 SDK / JDK 路径调整脚本顶部的 JAVA_HOME、SDK、BT
-./build_local.sh                        # 输出 世耀工程相机-v12.1.apk
+./build_local.sh                        # 输出 世耀工程相机-v12.2.apk
 ./build_local.sh 我的签名包.apk          # 或指定输出文件名
 ```
 

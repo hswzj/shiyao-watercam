@@ -15,7 +15,7 @@ PLATFORM_DIR=${PLATFORM_DIR:-$SDK/platforms/android-34}
 ANDROID_JAR=$PLATFORM_DIR/android.jar
 SRC=$(cd "$(dirname "$0")" && pwd)
 OUT=$SRC/build
-APK_OUT=${1:-$SRC/世耀工程相机-v12.1.apk}
+APK_OUT=${1:-$SRC/世耀工程相机-v12.2.apk}
 # 输出路径统一转成绝对路径：脚本中途会 cd 到 build/ 目录
 case "$APK_OUT" in
   /*) ;;
@@ -42,8 +42,8 @@ echo "[2/6] 链接资源与清单"
   --java "$OUT/gen" \
   --min-sdk-version 24 \
   --target-sdk-version 34 \
-  --version-code 121 \
-  --version-name 12.1 \
+  --version-code 122 \
+  --version-name 12.2 \
   "$OUT/compiled/res.zip"
 
 echo "[3/6] 编译 Java"

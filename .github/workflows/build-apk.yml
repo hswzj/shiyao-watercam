@@ -85,6 +85,7 @@ jobs:
           name: ${{ github.ref_type == 'tag' && github.ref_name || format('v{0}', env.VERSION) }}
           body: |
             世耀工程相机 v${{ env.VERSION }}（versionCode ${{ env.VERSION_CODE }}）
+            - 修复 v12.1 在 Android 13+ 上动态注册下载广播导致的启动崩溃
             - 打开自动检测 GitHub 新版本，显示更新日志，由用户决定是否下载安装
             - 界面所见即所得、横竖屏黑边与按钮布局优化
             - 双指捏合缩放 + 双击 1×/2×，拍照同步倍率
@@ -100,6 +101,7 @@ jobs:
           name: ${{ github.ref_type == 'tag' && github.ref_name || format('v{0}', env.VERSION) }}
           body: |
             世耀工程相机 v${{ env.VERSION }}（versionCode ${{ env.VERSION_CODE }}）
+            - 修复 v12.1 在 Android 13+ 上动态注册下载广播导致的启动崩溃
             - 打开自动检测 GitHub 新版本，显示更新日志，由用户决定是否下载安装
             - 界面所见即所得、横竖屏黑边与按钮布局优化
             - 双指捏合缩放 + 双击 1×/2×，拍照同步倍率

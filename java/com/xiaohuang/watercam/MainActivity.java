@@ -288,8 +288,13 @@ public class MainActivity extends Activity implements TextureView.SurfaceTexture
 
         // 打开应用后台静默检查 GitHub 新版本，有新版才弹窗
         updateDownloadMgr = (DownloadManager) getSystemService(DOWNLOAD_SERVICE);
-        registerReceiver(updateReceiver,
-                new IntentFilter(DownloadManager.ACTION_DOWNLOAD_COMPLETE));
+        // Android 13+ 动态注册非系统广播必须声明导出属性，否则启动即 SecurityException
+        IntentFilter downloadFilter = new IntentFilter(DownloadManager.ACTION_DOWNLOAD_COMPLETE);
+        if (Build.VERSION.SDK_INT >= 33) {
+            registerReceiver(updateReceiver, downloadFilter, Context.RECEIVER_NOT_EXPORTED);
+        } else {
+            registerReceiver(updateReceiver, downloadFilter);
+        }
         checkUpdate(false);
     }
 
