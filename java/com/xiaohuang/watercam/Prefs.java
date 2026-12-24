@@ -33,6 +33,8 @@ public class Prefs {
     public boolean frontCamera = false;
     /** 允许横屏 */
     public boolean allowLandscape = true;
+    /** 自动更新：用户选择忽略的版本标签（如 v12.1），空串表示不忽略 */
+    public String ignoreVersion = "";
     /** 常用厂区校准：锁定的准确地址、中心点经纬度和生效半径（米） */
     public String pinAddr = "";
     public double pinLat = 0;
@@ -66,6 +68,7 @@ public class Prefs {
         p.style = sp.getInt("style", 0);
         p.frontCamera = sp.getBoolean("front", false);
         p.allowLandscape = sp.getBoolean("landscape", true);
+        p.ignoreVersion = sp.getString("ignoreVersion", "");
         p.pinAddr = sp.getString("pinAddr", "");
         p.pinLat = sp.getLong("pinLatBits", 0L) == 0L ? 0
                 : Double.longBitsToDouble(sp.getLong("pinLatBits", 0L));
@@ -101,6 +104,7 @@ public class Prefs {
                 .putInt("style", style)
                 .putBoolean("front", frontCamera)
                 .putBoolean("landscape", allowLandscape)
+                .putString("ignoreVersion", ignoreVersion)
                 .putString("pinAddr", pinAddr)
                 .putLong("pinLatBits", Double.doubleToLongBits(pinLat))
                 .putLong("pinLonBits", Double.doubleToLongBits(pinLon))

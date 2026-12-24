@@ -3,9 +3,15 @@ package com.xiaohuang.watercam;
 import android.Manifest;
 import android.app.Activity;
 import android.app.Dialog;
+import android.app.DownloadManager;
+import android.content.BroadcastReceiver;
 import android.content.ContentValues;
+import android.content.Context;
+import android.content.DialogInterface;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.res.ColorStateList;
+import android.database.Cursor;
 import android.content.res.Configuration;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.LayerDrawable;
@@ -34,6 +40,7 @@ import android.media.ImageReader;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Environment;
 import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.Looper;
@@ -133,6 +140,12 @@ public class MainActivity extends Activity implements TextureView.SurfaceTexture
     private Prefs prefs;
     private LocationHelper locationHelper;
     private final Handler ui = new Handler(Looper.getMainLooper());
+
+    /** GitHub 自动更新：静默检测，由用户决定是否下载安装 */
+    private boolean updateChecking = false;
+    private boolean updateDialogOpen = false;
+    private DownloadManager updateDownloadMgr;
+    private long updateDownloadId = -1;
 
     private final Runnable clock = new Runnable() {
         @Override
@@ -272,6 +285,12 @@ public class MainActivity extends Activity implements TextureView.SurfaceTexture
         applyCardLayout();
         applyPinnedPlace();
         refreshWatermarkPreview();
+
+        // 打开应用后台静默检查 GitHub 新版本，有新版才弹窗
+        updateDownloadMgr = (DownloadManager) getSystemService(DOWNLOAD_SERVICE);
+        registerReceiver(updateReceiver,
+                new IntentFilter(DownloadManager.ACTION_DOWNLOAD_COMPLETE));
+        checkUpdate(false);
     }
 
     /** 把已保存的常用厂区锁定交给定位模块 */
@@ -357,6 +376,20 @@ public class MainActivity extends Activity implements TextureView.SurfaceTexture
             displayManager.unregisterDisplayListener(displayListener);
         }
         closeCamera();
+    }
+
+    @Override
+    protected void onDestroy() {
+        super.onDestroy();
+        try {
+            unregisterReceiver(updateReceiver);
+        } catch (Throwable ignored) {
+        }
+        if (bgThread != null) {
+            bgThread.quitSafely();
+            bgThread = null;
+            bgHandler = null;
+        }
     }
 
     @Override
@@ -1711,15 +1744,26 @@ public class MainActivity extends Activity implements TextureView.SurfaceTexture
         final CheckBox cbSeconds = dialog.findViewById(R.id.cbSeconds);
         final CheckBox cbConfirm = dialog.findViewById(R.id.cbConfirm);
         TextView authorText = dialog.findViewById(R.id.authorText);
+        String ver = "";
+        try {
+            ver = getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
+        } catch (Throwable ignored) {
+        }
         if (authorText != null) {
-            String ver = "";
-            try {
-                ver = getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
-            } catch (Throwable ignored) {
-            }
             authorText.setText(ver == null || ver.isEmpty()
                     ? "软件作者：王占晶  ·  世耀工程专用"
                     : "软件作者：王占晶  ·  世耀工程专用  ·  v" + ver);
+        }
+        TextView btnCheckUpdate = dialog.findViewById(R.id.btnCheckUpdate);
+        if (btnCheckUpdate != null) {
+            btnCheckUpdate.setText("检查新版本（当前 v" + ver + "）");
+            btnCheckUpdate.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    dialog.dismiss();
+                    checkUpdate(true);
+                }
+            });
         }
 
         String cleanPin = LocationHelper.cleanAddress(prefs.pinAddr);
@@ -1920,7 +1964,7 @@ public class MainActivity extends Activity implements TextureView.SurfaceTexture
             g.setCornerRadii(new float[]{r, r, r, r, 0, 0, 0, 0});
             title.setBackground(g);
         }
-        int[] primaryIds = new int[]{R.id.btnPinHere, R.id.btnSave};
+        int[] primaryIds = new int[]{R.id.btnPinHere, R.id.btnSave, R.id.btnUpdateNow};
         for (int id : primaryIds) {
             View v = dialog.findViewById(id);
             if (v != null) {
@@ -2116,4 +2160,171 @@ public class MainActivity extends Activity implements TextureView.SurfaceTexture
             if (hintView != null) hintView.setVisibility(View.GONE);
         }
     };
+
+    // ---------------- GitHub 自动更新：检测与安装分离，决定权归用户 ----------------
+
+    private String currentVersionName() {
+        try {
+            String v = getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
+            return v == null ? "" : v;
+        } catch (Throwable ignored) {
+            return "";
+        }
+    }
+
+    /** manual=true 时主动检查并反馈结果；false 为打开应用时静默检查 */
+    private void checkUpdate(final boolean manual) {
+        if (updateChecking || updateDialogOpen) return;
+        updateChecking = true;
+        final String current = currentVersionName();
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                final UpdateChecker.Release rel = UpdateChecker.fetchLatest();
+                ui.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        updateChecking = false;
+                        if (isFinishing() || isDestroyed()) return;
+                        if (rel == null) {
+                            if (manual) toast("检查更新失败，请检查网络后重试", 2500);
+                            return;
+                        }
+                        if (UpdateChecker.compareVersion(rel.version, current) <= 0) {
+                            if (manual) toast("已经是最新版本 v" + current, 2200);
+                            return;
+                        }
+                        if (!manual && prefs.ignoreVersion != null
+                                && prefs.ignoreVersion.equals(rel.tag)) {
+                            return;
+                        }
+                        showUpdateDialog(rel, current);
+                    }
+                });
+            }
+        }).start();
+    }
+
+    private void showUpdateDialog(final UpdateChecker.Release rel, String current) {
+        if (updateDialogOpen || isFinishing()) return;
+        updateDialogOpen = true;
+        final Dialog dialog = new Dialog(this, R.style.AppDialog);
+        dialog.setContentView(R.layout.dialog_update);
+        dialog.setCanceledOnTouchOutside(false);
+        dialog.setOnDismissListener(new DialogInterface.OnDismissListener() {
+            @Override
+            public void onDismiss(DialogInterface d) {
+                updateDialogOpen = false;
+            }
+        });
+
+        ((TextView) dialog.findViewById(R.id.dlgTitle)).setText("发现新版本 v" + rel.version);
+        String sub = "当前 v" + current + "  →  新版 v" + rel.version;
+        if (rel.publishedAt != null && rel.publishedAt.length() >= 10) {
+            sub += "  ·  " + rel.publishedAt.substring(0, 10);
+        }
+        ((TextView) dialog.findViewById(R.id.updateSub)).setText(sub);
+        ((TextView) dialog.findViewById(R.id.updateNotes)).setText(
+                rel.notes.isEmpty() ? "优化了界面与稳定性" : rel.notes);
+
+        dialog.findViewById(R.id.btnUpdateNow).setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                dialog.dismiss();
+                startUpdateDownload(rel);
+            }
+        });
+        dialog.findViewById(R.id.btnUpdateLater).setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                dialog.dismiss();
+            }
+        });
+        dialog.findViewById(R.id.btnIgnoreVersion).setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                prefs.ignoreVersion = rel.tag;
+                prefs.save(MainActivity.this);
+                dialog.dismiss();
+            }
+        });
+
+        dialog.show();
+        styleDialogTheme(dialog);
+        Window window = dialog.getWindow();
+        if (window != null) {
+            DisplayMetrics dm = getResources().getDisplayMetrics();
+            boolean land = dm.widthPixels > dm.heightPixels;
+            int w = land ? Math.min((int) (dm.widthPixels * 0.80f), dp(460))
+                    : (int) (dm.widthPixels * 0.90f);
+            int h = (int) (dm.heightPixels * (land ? 0.88f : 0.72f));
+            window.setLayout(w, h);
+        }
+    }
+
+    /** 仅在用户点「立即更新」后调用系统下载管理器，不自动安装 */
+    private void startUpdateDownload(UpdateChecker.Release rel) {
+        if (updateDownloadMgr == null) {
+            updateDownloadMgr = (DownloadManager) getSystemService(DOWNLOAD_SERVICE);
+        }
+        if (updateDownloadMgr == null) {
+            toast("系统下载服务不可用", 2500);
+            return;
+        }
+        try {
+            DownloadManager.Request req = new DownloadManager.Request(Uri.parse(rel.apkUrl));
+            req.setTitle("世耀工程相机 v" + rel.version);
+            req.setDescription("正在下载新版本安装包");
+            req.setMimeType("application/vnd.android.package-archive");
+            req.setAllowedNetworkTypes(DownloadManager.Request.NETWORK_WIFI
+                    | DownloadManager.Request.NETWORK_MOBILE);
+            req.setNotificationVisibility(
+                    DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
+            req.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS,
+                    "shiyao-watercam-v" + rel.version + ".apk");
+            updateDownloadId = updateDownloadMgr.enqueue(req);
+            toast("已开始下载 v" + rel.version + "，完成后会提示安装", 3000);
+        } catch (Throwable t) {
+            toast("下载失败，请检查网络或到 GitHub 手动下载", 3000);
+        }
+    }
+
+    private final BroadcastReceiver updateReceiver = new BroadcastReceiver() {
+        @Override
+        public void onReceive(Context context, Intent intent) {
+            long id = intent.getLongExtra(DownloadManager.EXTRA_DOWNLOAD_ID, -1);
+            if (id < 0 || id != updateDownloadId || updateDownloadMgr == null) return;
+            updateDownloadId = -1;
+            DownloadManager.Query query = new DownloadManager.Query();
+            query.setFilterById(id);
+            Cursor c = updateDownloadMgr.query(query);
+            if (c == null) return;
+            try {
+                if (c.moveToFirst()) {
+                    int status = c.getInt(c.getColumnIndex(DownloadManager.COLUMN_STATUS));
+                    if (status == DownloadManager.STATUS_SUCCESSFUL) {
+                        Uri uri = updateDownloadMgr.getUriForDownloadedFile(id);
+                        if (uri != null) installApk(uri);
+                    } else {
+                        toast("更新包下载失败，请重试或手动下载", 3000);
+                    }
+                }
+            } finally {
+                c.close();
+            }
+        }
+    };
+
+    /** 拉起系统安装器，最终是否安装仍由用户在系统弹窗里确认 */
+    private void installApk(Uri uri) {
+        try {
+            Intent intent = new Intent(Intent.ACTION_VIEW);
+            intent.setDataAndType(uri, "application/vnd.android.package-archive");
+            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(intent);
+        } catch (Throwable t) {
+            toast("无法打开安装器，请在手机「下载」目录手动安装 APK", 3500);
+        }
+    }
 }

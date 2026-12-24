@@ -49,7 +49,9 @@ jobs:
           KEY_PASS: ${{ secrets.KEY_PASS }}
         run: |
           VER=$(sed -n 's/.*android:versionName="\([^"]*\)".*/\1/p' AndroidManifest.xml | head -1)
+          VC=$(sed -n 's/.*android:versionCode="\([^"]*\)".*/\1/p' AndroidManifest.xml | head -1)
           echo "VERSION=$VER" >> "$GITHUB_ENV"
+          echo "VERSION_CODE=$VC" >> "$GITHUB_ENV"
           chmod +x build_local.sh
           BUILD_TOOLS_DIR="$ANDROID_SDK_ROOT/build-tools/34.0.0" \
           PLATFORM_DIR="$ANDROID_SDK_ROOT/platforms/android-34" \
@@ -82,7 +84,8 @@ jobs:
           tag_name: ${{ github.ref_type == 'tag' && github.ref_name || format('v{0}', env.VERSION) }}
           name: ${{ github.ref_type == 'tag' && github.ref_name || format('v{0}', env.VERSION) }}
           body: |
-            世耀工程相机 v${{ env.VERSION }}（versionCode 120）
+            世耀工程相机 v${{ env.VERSION }}（versionCode ${{ env.VERSION_CODE }}）
+            - 打开自动检测 GitHub 新版本，显示更新日志，由用户决定是否下载安装
             - 界面所见即所得、横竖屏黑边与按钮布局优化
             - 双指捏合缩放 + 双击 1×/2×，拍照同步倍率
             - 地址水印去噪与显示优化
@@ -96,7 +99,8 @@ jobs:
           tag_name: ${{ github.ref_type == 'tag' && github.ref_name || format('v{0}', env.VERSION) }}
           name: ${{ github.ref_type == 'tag' && github.ref_name || format('v{0}', env.VERSION) }}
           body: |
-            世耀工程相机 v${{ env.VERSION }}（versionCode 120）
+            世耀工程相机 v${{ env.VERSION }}（versionCode ${{ env.VERSION_CODE }}）
+            - 打开自动检测 GitHub 新版本，显示更新日志，由用户决定是否下载安装
             - 界面所见即所得、横竖屏黑边与按钮布局优化
             - 双指捏合缩放 + 双击 1×/2×，拍照同步倍率
             - 地址水印去噪与显示优化

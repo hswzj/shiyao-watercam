@@ -319,10 +319,22 @@
                 android:textSize="15sp" />
 
             <TextView
+                android:id="@+id/btnCheckUpdate"
+                android:layout_width="match_parent"
+                android:layout_height="44dp"
+                android:layout_marginTop="18dp"
+                android:background="@drawable/bg_btn_ghost"
+                android:gravity="center"
+                android:text="检查新版本"
+                android:textColor="#2F6BFF"
+                android:textSize="14sp"
+                android:textStyle="bold" />
+
+            <TextView
                 android:id="@+id/authorText"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="22dp"
+                android:layout_marginTop="14dp"
                 android:gravity="center"
                 android:text="软件作者：王占晶  ·  世耀工程专用"
                 android:textColor="#A8B0BD"
