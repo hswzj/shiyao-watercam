@@ -80,47 +80,11 @@ public class WatermarkRenderer {
                 ? loc.weather : (loc != null && loc.hasFix ? "获取中…" : "定位中…");
         String addr = loc != null && loc.address != null && loc.address.length() > 0
                 ? loc.address : "定位中…";
-        String extra = p.addrExtra == null ? "" : p.addrExtra.trim();
-        boolean locating = addr.equals("定位中…");
-        addr = composeAddress(addr, extra, loc != null ? loc.poi : null, locating);
         boolean fix = loc != null && loc.hasFix;
         String lon = fix ? String.format(Locale.CHINA, "%.6f", loc.lon) : "--";
         String lat = fix ? String.format(Locale.CHINA, "%.6f", loc.lat) : "--";
         String project = p.project == null || p.project.trim().isEmpty() ? "未命名工程" : p.project.trim();
         return new String[]{weather, lon, lat, addr, project, timeText(p)};
-    }
-
-    /**
-     * 水印地址统一格式：市 + 县（区）+ 路 + x号 + 公司名 + 附近。
-     * 公司名优先用手填的"地址补充"，没填就用定位里提取的 POI；都没有就只补"附近"。
-     */
-    private static String composeAddress(String addr, String extra, String poi, boolean locating) {
-        String base = addr == null ? "" : addr.trim();
-        if (locating) return base;                      // "定位中…"原样显示
-        while (base.endsWith("在")) base = base.substring(0, base.length() - 1).trim();
-        if (base.endsWith("附近")) base = base.substring(0, base.length() - 2).trim();
-
-        String org = extra != null && extra.length() > 0 ? extra
-                : (poi == null ? "" : poi.trim());
-        org = stripAdminPrefix(org, base);
-        String out = base;
-        if (org.length() > 0 && !out.contains(org)) out = out + org;   // 已在地址里就不重复拼
-        if (!out.endsWith("附近")) out = out + "附近";
-        return out;
-    }
-
-    /** 有的 ROM 会把区县名粘在公司名前面，去掉这段已经在地址里出现过的行政区前缀 */
-    private static String stripAdminPrefix(String org, String base) {
-        if (org == null || org.length() < 4 || base == null || base.length() == 0) {
-            return org == null ? "" : org;
-        }
-        for (int i = org.length() - 2; i >= 2; i--) {
-            char last = org.charAt(i - 1);
-            if (last != '市' && last != '县' && last != '区' && last != '镇') continue;
-            String prefix = org.substring(0, i);
-            if (base.contains(prefix) && org.length() - i >= 3) return org.substring(i);
-        }
-        return org;
     }
 
     // ---------------- 入口 ----------------

@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="64dp"
+    android:height="64dp"
+    android:viewportWidth="64"
+    android:viewportHeight="64">
+    <!-- 外圈 -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#FFFFFF"
+        android:strokeWidth="2.5"
+        android:pathData="M32,4a28,28 0 1,0 0,56a28,28 0 1,0 0,-56z" />
+    <!-- 内圈：确认绿 -->
+    <path
+        android:fillColor="#22C55E"
+        android:pathData="M32,11a21,21 0 1,0 0,42a21,21 0 1,0 0,-42z" />
+    <!-- 对勾 -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#FFFFFF"
+        android:strokeWidth="4.2"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M21,32.5L28.5,40L43,24" />
+</vector>

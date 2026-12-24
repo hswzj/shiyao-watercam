@@ -6,6 +6,7 @@
     android:background="@drawable/bg_dialog">
 
     <TextView
+        android:id="@+id/dlgTitle"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:background="@drawable/bg_dialog_title"
@@ -34,54 +35,66 @@
 
             <TextView
                 style="@style/GroupTitle"
-                android:text="工程信息" />
+                android:text="定位校准（常去厂区防漂移）" />
 
             <EditText
-                android:id="@+id/etTitle"
+                android:id="@+id/etPinAddr"
                 android:layout_width="match_parent"
-                android:layout_height="48dp"
+                android:layout_height="wrap_content"
                 android:layout_marginTop="10dp"
                 android:background="@drawable/bg_input"
-                android:hint="标题栏文字，例：施工记录"
-                android:inputType="text"
-                android:maxLines="1"
+                android:gravity="center_vertical"
+                android:hint="常用厂区准确地址（留空则用当前定位地址）"
+                android:inputType="textMultiLine"
+                android:maxLines="2"
+                android:minHeight="48dp"
                 android:paddingLeft="14dp"
                 android:paddingRight="14dp"
-                android:singleLine="true"
+                android:paddingTop="10dp"
+                android:paddingBottom="10dp"
                 android:textColor="#1A1A1A"
                 android:textColorHint="#A8B0BD"
                 android:textSize="15sp" />
 
-            <EditText
-                android:id="@+id/etProject"
+            <LinearLayout
                 android:layout_width="match_parent"
-                android:layout_height="48dp"
-                android:background="@drawable/bg_input"
-                android:hint="我的工程，例：世耀工程"
-                android:inputType="text"
-                android:maxLines="1"
-                android:paddingLeft="14dp"
-                android:paddingRight="14dp"
-                android:singleLine="true"
-                android:textColor="#1A1A1A"
-                android:textColorHint="#A8B0BD"
-                android:textSize="15sp" />
-
-            <EditText
-                android:id="@+id/etAddr"
-                android:layout_width="match_parent"
-                android:layout_height="48dp"
+                android:layout_height="wrap_content"
                 android:layout_marginTop="10dp"
-                android:background="@drawable/bg_input"
-                android:hint="地址补充（选填，附近的公司/厂区名）"
-                android:inputType="text"
-                android:maxLines="1"
-                android:paddingLeft="14dp"
-                android:paddingRight="14dp"
-                android:singleLine="true"
-                android:textColor="#1A1A1A"
-                android:textColorHint="#A8B0BD"
-                android:textSize="15sp" />
+                android:orientation="horizontal">
+
+                <TextView
+                    android:id="@+id/btnPinHere"
+                    android:layout_width="0dp"
+                    android:layout_height="42dp"
+                    android:layout_weight="2"
+                    android:background="@drawable/bg_btn_primary"
+                    android:gravity="center"
+                    android:text="锁定当前位置为此地址"
+                    android:textColor="#FFFFFF"
+                    android:textSize="14sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:id="@+id/btnPinClear"
+                    android:layout_width="0dp"
+                    android:layout_height="42dp"
+                    android:layout_marginLeft="10dp"
+                    android:layout_weight="1"
+                    android:background="@drawable/bg_btn_ghost"
+                    android:gravity="center"
+                    android:text="清除锁定"
+                    android:textColor="#5B6472"
+                    android:textSize="14sp" />
+            </LinearLayout>
+
+            <TextView
+                android:id="@+id/pinHint"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:text="站在厂区里点「锁定」，以后附近 150 米内拍照固定用上面的地址，不再飘到隔壁厂区；走出范围自动恢复实时定位。"
+                android:textColor="#8A93A2"
+                android:textSize="12sp" />
 
             <TextView
                 style="@style/GroupTitle"
@@ -133,6 +146,7 @@
                     android:layout_width="0dp"
                     android:layout_height="wrap_content"
                     android:layout_weight="1"
+                    android:checked="true"
                     android:text="蓝色"
                     android:textColor="#1A1A1A"
                     android:textSize="15sp" />
@@ -142,7 +156,6 @@
                     android:layout_width="0dp"
                     android:layout_height="wrap_content"
                     android:layout_weight="1"
-                    android:checked="true"
                     android:text="橙色"
                     android:textColor="#1A1A1A"
                     android:textSize="15sp" />
@@ -282,7 +295,6 @@
                 android:id="@+id/cbConfirm"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:checked="true"
                 android:text="拍照后确认（看完再分享）"
                 android:textColor="#1A1A1A"
                 android:textSize="15sp" />
@@ -301,6 +313,7 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="4dp"
+                android:checked="true"
                 android:text="时间显示到秒"
                 android:textColor="#1A1A1A"
                 android:textSize="15sp" />

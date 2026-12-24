@@ -12,8 +12,6 @@ public class Prefs {
     public String title = "施工记录";
     /** 工程名称 */
     public String project = "世耀工程";
-    /** 地址补充（自动定位不到的详细门牌，手动补） */
-    public String addrExtra = "";
     public boolean showSeconds = true;
     /** 水印位置：0 左下 / 1 居中 / 2 右下 */
     public int pos = 0;
@@ -35,13 +33,17 @@ public class Prefs {
     public boolean frontCamera = false;
     /** 允许横屏 */
     public boolean allowLandscape = true;
+    /** 常用厂区校准：锁定的准确地址、中心点经纬度和生效半径（米） */
+    public String pinAddr = "";
+    public double pinLat = 0;
+    public double pinLon = 0;
+    public int pinRadius = 150;
 
     public static Prefs load(Context ctx) {
         Prefs p = new Prefs();
         SharedPreferences sp = ctx.getSharedPreferences(FILE, Context.MODE_PRIVATE);
         p.title = sp.getString("title", p.title);
         p.project = sp.getString("project", p.project);
-        p.addrExtra = sp.getString("addrExtra", p.addrExtra);
         p.showSeconds = sp.getBoolean("seconds", true);
         p.pos = sp.getInt("pos", 0);
         p.size = sp.getInt("size", 0);
@@ -49,7 +51,7 @@ public class Prefs {
         p.sizeRecord = sp.getInt("sizeRecord", p.size);
         p.sizePunch = sp.getInt("sizePunch", p.size);
         p.aspect = sp.getInt("aspect", 0);
-        p.confirmShot = sp.getBoolean("confirmShot", true);
+        p.confirmShot = sp.getBoolean("confirmShot", false);
         p.theme = sp.getInt("theme", 1);
         // 老用户之前存的是橙色/开确认；这一版统一改回默认：蓝配色 + 不弹确认
         // 用一个标记只迁移一次，之后用户自己改的选择不会被覆盖
@@ -61,17 +63,15 @@ public class Prefs {
                     .putBoolean("confirmShot", false)
                     .apply();
         }
-        // v11：拍完改成“就地确认”（画面不跳，快门变确认键），默认开启确认
-        // 只迁移一次，之后用户自己改的选择不会被覆盖
-        if (!sp.getBoolean("cfgDefaultV3", false)) {
-            p.confirmShot = true;
-            sp.edit().putBoolean("cfgDefaultV3", true)
-                    .putBoolean("confirmShot", true)
-                    .apply();
-        }
         p.style = sp.getInt("style", 0);
         p.frontCamera = sp.getBoolean("front", false);
         p.allowLandscape = sp.getBoolean("landscape", true);
+        p.pinAddr = sp.getString("pinAddr", "");
+        p.pinLat = sp.getLong("pinLatBits", 0L) == 0L ? 0
+                : Double.longBitsToDouble(sp.getLong("pinLatBits", 0L));
+        p.pinLon = sp.getLong("pinLonBits", 0L) == 0L ? 0
+                : Double.longBitsToDouble(sp.getLong("pinLonBits", 0L));
+        p.pinRadius = sp.getInt("pinRadius", 150);
         return p;
     }
 
@@ -90,7 +90,6 @@ public class Prefs {
         ctx.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit()
                 .putString("title", title)
                 .putString("project", project)
-                .putString("addrExtra", addrExtra)
                 .putBoolean("seconds", showSeconds)
                 .putInt("pos", pos)
                 .putInt("size", size)
@@ -102,7 +101,10 @@ public class Prefs {
                 .putInt("style", style)
                 .putBoolean("front", frontCamera)
                 .putBoolean("landscape", allowLandscape)
-
+                .putString("pinAddr", pinAddr)
+                .putLong("pinLatBits", Double.doubleToLongBits(pinLat))
+                .putLong("pinLonBits", Double.doubleToLongBits(pinLon))
+                .putInt("pinRadius", pinRadius)
                 .apply();
     }
 }

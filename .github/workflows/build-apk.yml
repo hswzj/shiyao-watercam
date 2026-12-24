@@ -16,8 +16,7 @@ jobs:
       - name: 检出代码
         uses: actions/checkout@v4
 
-      # 新版 cmdline-tools 的 sdkmanager 要求 JDK 17+，先临时装 17 用来装 SDK 组件
-      - name: 安装 JDK 17（供 sdkmanager 使用）
+      - name: 安装 JDK 17
         uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -30,15 +29,8 @@ jobs:
           SM="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
           [ -x "$SM" ] || SM="sdkmanager"
           yes | "$SM" --sdk_root="$SDK_ROOT" --licenses > /dev/null 2>&1 || true
-          "$SM" --sdk_root="$SDK_ROOT" --install "platforms;android-33" "build-tools;33.0.2"
-          "$SDK_ROOT/build-tools/33.0.2/aapt2" version
-
-      # 编译回到 JDK 11，与本地构建环境保持一致
-      - name: 切换编译用 JDK 11
-        uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '11'
+          "$SM" --sdk_root="$SDK_ROOT" --install "platforms;android-34" "build-tools;34.0.0"
+          "$SDK_ROOT/build-tools/34.0.0/aapt2" version
 
       - name: 恢复签名密钥（可选）
         env:
@@ -56,14 +48,25 @@ jobs:
           KS_PASS: ${{ secrets.KS_PASS }}
           KEY_PASS: ${{ secrets.KEY_PASS }}
         run: |
+          VER=$(sed -n 's/.*android:versionName="\([^"]*\)".*/\1/p' AndroidManifest.xml | head -1)
+          echo "VERSION=$VER" >> "$GITHUB_ENV"
           chmod +x build_local.sh
-          ./build_local.sh "shiyao-watercam-${GITHUB_REF_NAME}.apk"
+          BUILD_TOOLS_DIR="$ANDROID_SDK_ROOT/build-tools/34.0.0" \
+          PLATFORM_DIR="$ANDROID_SDK_ROOT/platforms/android-34" \
+            ./build_local.sh "shiyao-watercam-v${VER}.apk"
 
-      - name: 校验产物
+      - name: 校验产物与签名状态
         run: |
           ls -lh ./*.apk
           APK=$(ls ./*.apk | head -1)
-          "$ANDROID_SDK_ROOT/build-tools/33.0.2/aapt2" dump badging "$APK" | head -5 || true
+          "$ANDROID_SDK_ROOT/build-tools/34.0.0/aapt2" dump badging "$APK" | head -5
+          if "$ANDROID_SDK_ROOT/build-tools/34.0.0/apksigner" verify "$APK" >/dev/null 2>&1; then
+            echo "APK_SIGNED=true" >> "$GITHUB_ENV"
+            echo "APK_FILE=$APK" >> "$GITHUB_ENV"
+          else
+            echo "APK_SIGNED=false" >> "$GITHUB_ENV"
+            echo "::warning::APK 未签名，仅上传 Actions Artifacts，不附到 Release"
+          fi
 
       - name: 上传构建产物
         uses: actions/upload-artifact@v4
@@ -72,9 +75,31 @@ jobs:
           path: "*.apk"
           if-no-files-found: error
 
-      - name: 发布 Release
-        if: startsWith(github.ref, 'refs/tags/')
+      - name: 发布 Release（签名包附下载）
+        if: (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/')) && env.APK_SIGNED == 'true'
         uses: softprops/action-gh-release@v2
         with:
-          files: "*.apk"
+          tag_name: ${{ github.ref_type == 'tag' && github.ref_name || format('v{0}', env.VERSION) }}
+          name: ${{ github.ref_type == 'tag' && github.ref_name || format('v{0}', env.VERSION) }}
+          body: |
+            世耀工程相机 v${{ env.VERSION }}（versionCode 120）
+            - 界面所见即所得、横竖屏黑边与按钮布局优化
+            - 双指捏合缩放 + 双击 1×/2×，拍照同步倍率
+            - 地址水印去噪与显示优化
+          files: ${{ env.APK_FILE }}
+          generate_release_notes: true
+
+      - name: 发布 Release（未签名时仅发说明）
+        if: (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/')) && env.APK_SIGNED != 'true'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_type == 'tag' && github.ref_name || format('v{0}', env.VERSION) }}
+          name: ${{ github.ref_type == 'tag' && github.ref_name || format('v{0}', env.VERSION) }}
+          body: |
+            世耀工程相机 v${{ env.VERSION }}（versionCode 120）
+            - 界面所见即所得、横竖屏黑边与按钮布局优化
+            - 双指捏合缩放 + 双击 1×/2×，拍照同步倍率
+            - 地址水印去噪与显示优化
+
+            注：本仓库未配置签名密钥 Secrets，本次 CI 产物未签名；请到 Actions Artifacts 获取或使用本地签名 APK。
           generate_release_notes: true

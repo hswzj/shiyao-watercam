@@ -7,8 +7,10 @@ import android.content.ContentValues;
 import android.content.Intent;
 import android.content.res.ColorStateList;
 import android.content.res.Configuration;
-import android.content.res.Configuration;
+import android.graphics.drawable.Drawable;
+import android.graphics.drawable.LayerDrawable;
 import android.util.DisplayMetrics;
+import android.util.Range;
 import android.content.pm.ActivityInfo;
 import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
@@ -18,6 +20,7 @@ import android.graphics.Matrix;
 import android.graphics.Rect;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.SurfaceTexture;
+import android.hardware.display.DisplayManager;
 import android.hardware.camera2.CameraAccessException;
 import android.hardware.camera2.CameraCaptureSession;
 import android.hardware.camera2.CameraCharacteristics;
@@ -38,6 +41,8 @@ import android.provider.MediaStore;
 import android.util.SparseIntArray;
 import android.util.TypedValue;
 import android.util.Size;
+import android.view.Display;
+import android.view.GestureDetector;
 import android.view.Gravity;
 import android.view.LayoutInflater;
 import android.view.MotionEvent;
@@ -49,12 +54,14 @@ import android.view.ViewGroup;
 import android.view.Window;
 import android.view.WindowManager;
 import android.widget.CheckBox;
+import android.widget.CompoundButton;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.RadioGroup;
 import android.widget.TextView;
+import android.widget.Toast;
 
 import java.io.ByteArrayInputStream;
 import java.io.OutputStream;
@@ -85,25 +92,13 @@ public class MainActivity extends Activity implements TextureView.SurfaceTexture
     private LinearLayout wmContent;
     private TextView wmTitle, wmWeather, wmLon, wmLat, wmAddr, wmProject, wmTime;
     private TextView hintView;
-    private IconBtn btnFlash, btnShare, btnSwitch, btnSettings;
+    private TextView btnFlash, btnShare, btnSwitch, btnSettings;
+    private ImageView confirmImage;
+    private boolean confirmMode = false;
+    private Bitmap confirmBitmap;
     private Uri lastSavedUri;
     private View btnShutter;
     private LinearLayout bottomBar, topBar, leftBar;
-
-    // ---- 确认态：拍完就地确认，取景画面尺寸与位置都不变 ----
-    private ImageView confirmShot;
-    private LinearLayout confirmBar;
-    private View btnRetake, btnConfirm, btnShareNow;
-    private Bitmap pendingShot;
-    private boolean confirming = false;
-
-    // ---- 双指变焦 ----
-    private ScaleGestureDetector scaleDetector;
-    private TextView zoomBadge;
-    private float maxZoom = 1f, curZoom = 1f;
-    private Rect activeArray;
-    private Rect currentCrop;
-    private long lastTapTime = 0;
 
     private CameraManager cameraManager;
     private CameraDevice cameraDevice;
@@ -119,12 +114,21 @@ public class MainActivity extends Activity implements TextureView.SurfaceTexture
     private int sensorOrientation = 90;
     private boolean isFront = false;
     private boolean flashOn = false;
+    private boolean flashAvailable = false;
     private boolean takingPhoto = false;
     private boolean opened = false;
     private boolean askedPerm = false;
     private long lastLocRefresh = 0;
     private boolean captureIsFront = false;
     private TextView titleText;
+
+    /** 双指缩放：Camera2 光学/数码变焦，预览与拍照共用同一个倍率 */
+    private TextView zoomBadge;
+    private ScaleGestureDetector scaleDetector;
+    private GestureDetector tapDetector;
+    private float maxZoom = 1f;
+    private volatile float zoomRatio = 1f;
+    private Rect activeArray;
 
     private Prefs prefs;
     private LocationHelper locationHelper;
@@ -187,75 +191,33 @@ public class MainActivity extends Activity implements TextureView.SurfaceTexture
         btnFlash = findViewById(R.id.btnFlash);
         btnSettings = findViewById(R.id.btnSettings);
         btnShare = findViewById(R.id.btnShare);
+        confirmImage = findViewById(R.id.confirmImage);
         bottomBar = findViewById(R.id.bottomBar);
         topBar = findViewById(R.id.topBar);
         leftBar = findViewById(R.id.leftBar);
         titleText = findViewById(R.id.titleText);
-        confirmShot = findViewById(R.id.confirmShot);
-        confirmBar = findViewById(R.id.confirmBar);
-        btnRetake = findViewById(R.id.btnRetake);
-        btnConfirm = findViewById(R.id.btnConfirm);
-        btnShareNow = findViewById(R.id.btnShareNow);
         zoomBadge = findViewById(R.id.zoomBadge);
 
         cameraManager = (CameraManager) getSystemService(CAMERA_SERVICE);
-
-        // 双指缩放：取景物上捏合变焦，双击复位到 1x
-        scaleDetector = new ScaleGestureDetector(this,
-                new ScaleGestureDetector.SimpleOnScaleGestureListener() {
-                    @Override
-                    public boolean onScale(ScaleGestureDetector d) {
-                        if (maxZoom <= 1.01f) return false;
-                        setZoom(curZoom * d.getScaleFactor(), true);
-                        return true;
-                    }
-                });
-        textureView.setOnTouchListener(new View.OnTouchListener() {
-            @Override
-            public boolean onTouch(View v, MotionEvent e) {
-                if (confirming) return true;
-                if (e.getActionMasked() == MotionEvent.ACTION_DOWN) {
-                    long now = System.currentTimeMillis();
-                    if (now - lastTapTime < 260 && curZoom > 1.01f) {
-                        setZoom(1f, true);         // 双击回到原始视野
-                        lastTapTime = 0;
-                        return true;
-                    }
-                    lastTapTime = now;
-                }
-                scaleDetector.onTouchEvent(e);
-                return true;
-            }
-        });
-
-        btnRetake.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                discardShot();
-            }
-        });
-        btnConfirm.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                confirmSave(false);
-            }
-        });
-        btnShareNow.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                confirmSave(true);
-            }
-        });
+        setupZoomGesture();
 
         btnShutter.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                takePhoto();
+                if (confirmMode) {
+                    acceptConfirm();      // 确认态：这个按钮是「确认」
+                } else {
+                    takePhoto();
+                }
             }
         });
         btnSwitch.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
+                if (confirmMode) {
+                    cancelConfirm();      // 确认态：这个按钮是「返回」，回到拍照界面
+                    return;
+                }
                 isFront = !isFront;
                 prefs.frontCamera = isFront;
                 prefs.save(MainActivity.this);
@@ -266,6 +228,14 @@ public class MainActivity extends Activity implements TextureView.SurfaceTexture
         btnFlash.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
+                if (isFront) {
+                    toast("前置摄像头没有闪光灯", 1800);
+                    return;
+                }
+                if (!flashAvailable) {
+                    toast("这台手机没有闪光灯", 1800);
+                    return;
+                }
                 flashOn = !flashOn;
                 updateFlashIcon();
                 applyFlash();
@@ -294,8 +264,33 @@ public class MainActivity extends Activity implements TextureView.SurfaceTexture
             }
         });
 
+        displayManager = (DisplayManager) getSystemService(DISPLAY_SERVICE);
+        if (displayManager != null) {
+            displayManager.registerDisplayListener(displayListener, ui);
+        }
+
         applyCardLayout();
+        applyPinnedPlace();
         refreshWatermarkPreview();
+    }
+
+    /** 把已保存的常用厂区锁定交给定位模块 */
+    private void applyPinnedPlace() {
+        LocationHelper.PinnedPlace pin = null;
+        if (prefs.pinAddr != null && prefs.pinAddr.length() > 0
+                && prefs.pinLat != 0 && prefs.pinLon != 0) {
+            pin = new LocationHelper.PinnedPlace();
+            pin.lat = prefs.pinLat;
+            pin.lon = prefs.pinLon;
+            pin.radius = prefs.pinRadius > 0 ? prefs.pinRadius : 150;
+            String cleaned = LocationHelper.cleanAddress(prefs.pinAddr);
+            if (cleaned.length() > 0 && !cleaned.equals(prefs.pinAddr)) {
+                prefs.pinAddr = cleaned;      // 旧版锁定的双厂区/镇名地址顺手修正
+                prefs.save(this);
+            }
+            pin.address = prefs.pinAddr;
+        }
+        locationHelper.setPinned(pin);
     }
 
     @Override
@@ -332,6 +327,10 @@ public class MainActivity extends Activity implements TextureView.SurfaceTexture
         super.onResume();
         lastLocRefresh = System.currentTimeMillis();
         ui.post(clock);
+        if (displayManager != null) {
+            displayManager.registerDisplayListener(displayListener, ui);
+            scheduleRelayout();
+        }
         // 从后台回来强制重设一次取景尺寸，避免画面被拉伸
         lastVw = 0;
         lastVh = 0;
@@ -354,7 +353,20 @@ public class MainActivity extends Activity implements TextureView.SurfaceTexture
     protected void onPause() {
         super.onPause();
         ui.removeCallbacks(clock);
+        if (displayManager != null) {
+            displayManager.unregisterDisplayListener(displayListener);
+        }
         closeCamera();
+    }
+
+    @Override
+    public void onBackPressed() {
+        // 确认界面按返回键 = 返回拍照界面，不退出应用
+        if (confirmMode) {
+            cancelConfirm();
+            return;
+        }
+        super.onBackPressed();
     }
 
     // ---------------- 权限 ----------------
@@ -467,13 +479,22 @@ public class MainActivity extends Activity implements TextureView.SurfaceTexture
             sensorOrientation = so == null ? 90 : so;
             Integer facing = ch.get(CameraCharacteristics.LENS_FACING);
             isFront = facing != null && facing == CameraCharacteristics.LENS_FACING_FRONT;
+            Boolean hasFlash = ch.get(CameraCharacteristics.FLASH_INFO_AVAILABLE);
+            flashAvailable = hasFlash != null && hasFlash;
+            if (isFront) flashOn = false;
+            updateFlashIcon();
 
-            // 变焦能力：最大数码变焦倍数 + 传感器有效区域
-            Float mz = ch.get(CameraCharacteristics.SCALER_AVAILABLE_MAX_DIGITAL_ZOOM);
-            maxZoom = (mz == null || mz < 1f) ? 1f : mz;
             activeArray = ch.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE);
-            curZoom = 1f;
-            currentCrop = null;
+            maxZoom = 1f;
+            if (Build.VERSION.SDK_INT >= 30) {
+                Range<Float> zr = ch.get(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE);
+                if (zr != null && zr.getUpper() != null) maxZoom = zr.getUpper();
+            } else {
+                Float mz = ch.get(CameraCharacteristics.SCALER_AVAILABLE_MAX_DIGITAL_ZOOM);
+                if (mz != null) maxZoom = mz;
+            }
+            if (maxZoom < 1f) maxZoom = 1f;
+            zoomRatio = 1f;
 
             StreamConfigurationMap map = ch.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
             if (map == null) {
@@ -587,6 +608,16 @@ public class MainActivity extends Activity implements TextureView.SurfaceTexture
         } catch (Throwable ignored) {
         }
         previewBuilder = null;
+        zoomRatio = 1f;
+        maxZoom = 1f;
+        activeArray = null;
+        ui.removeCallbacks(hideZoomBadge);
+        if (zoomBadge != null) zoomBadge.setVisibility(View.GONE);
+        // 关相机时顺手把系统手电筒也关掉，避免退回后台还亮着
+        try {
+            if (cameraId != null) cameraManager.setTorchMode(cameraId, false);
+        } catch (Throwable ignored) {
+        }
     }
 
     private Size choosePreviewSize(Size[] sizes) {
@@ -639,11 +670,40 @@ public class MainActivity extends Activity implements TextureView.SurfaceTexture
     private int previewViewW = 0;
     private int previewViewH = 0;
     private int previewLeft = 0, previewTop = 0;
+    /** 按钮栏锚点：4:3 横屏画面按物理屏幕居中时，按钮继续用这个 root 居中锚点，位置不动 */
+    private int buttonAnchorLeft = 0;
     private int lastVw = 0, lastVh = 0, lastRot = -1, lastTop = -1, lastBottom = -1;
 
     /** 沉浸模式：画面不再给工具条/按钮让位，铺满可用区域 */
     private final int INSET_TOP_DP = 0;
     private final int INSET_BOTTOM_DP = 0;
+
+    private DisplayManager displayManager;
+    private final DisplayManager.DisplayListener displayListener = new DisplayManager.DisplayListener() {
+        @Override public void onDisplayAdded(int displayId) {}
+        @Override public void onDisplayRemoved(int displayId) {}
+        @Override public void onDisplayChanged(int displayId) {
+            if (displayId == Display.DEFAULT_DISPLAY) scheduleRelayout();
+        }
+    };
+
+    private int displayRotation() {
+        try {
+            return getWindowManager().getDefaultDisplay().getRotation();
+        } catch (Throwable t) {
+            return Surface.ROTATION_0;
+        }
+    }
+
+    /**
+     * 横屏时充电口（机身下端）在屏幕的哪一侧。
+     * 自然竖屏充电口在下；向左横转（ROTATION_90）后充电口在右、前置摄像头在左；
+     * 向右横转（ROTATION_270）后充电口在左、前置摄像头在右。
+     * 快门始终贴充电口一侧，闪光 / 设置浮在前置摄像头一侧的画面里。
+     */
+    private boolean chargeOnRight() {
+        return displayRotation() == Surface.ROTATION_90;
+    }
 
     /**
      * 画面按比例铺满可用区域（沉浸模式，不再为按钮让位）；
@@ -668,7 +728,9 @@ public class MainActivity extends Activity implements TextureView.SurfaceTexture
         }
 
         int insetTop = portrait ? dp(INSET_TOP_DP) : 0;
-        int insetBottom = portrait ? dp(INSET_BOTTOM_DP) : 0;
+        // 竖屏底部给按钮带留出的黑边高度（固定值，不再读 bottomBar 高度，避免互相牵动）；
+        // 横屏按钮在侧边黑边，不用竖向预留
+        int bottomReserve = portrait ? dp(100) : 0;
 
         int displayRot;
         try {
@@ -694,9 +756,9 @@ public class MainActivity extends Activity implements TextureView.SurfaceTexture
 
         int vw, vh;
         if (portrait) {
-            // 竖构图的宽 / 高
+            // 竖构图的宽 / 高；底部给按钮栏留出黑边，按钮不压画面、不压水印
             float cw2h = 1f / ar;
-            int availH = Math.max(dp(240), h - padTop - padBottom - insetTop - insetBottom);
+            int availH = Math.max(dp(240), h - padTop - padBottom - insetTop - bottomReserve);
             if (w / (float) availH > cw2h) {
                 vh = availH;
                 vw = (int) (vh * cw2h);
@@ -715,12 +777,29 @@ public class MainActivity extends Activity implements TextureView.SurfaceTexture
         int newViewH = portrait ? vh : vw;
         int newLeft, newTop;
         if (portrait) {
-            int availH = Math.max(dp(240), h - padTop - padBottom - insetTop - insetBottom);
+            int availH = Math.max(dp(240), h - padTop - padBottom - insetTop - bottomReserve);
             newLeft = (w - vw) / 2;
             newTop = padTop + insetTop + Math.max(0, (availH - vh) / 2);
+            buttonAnchorLeft = newLeft;
         } else {
-            newLeft = (w - newViewW) / 2;
             newTop = (h - newViewH) / 2;
+            if (prefs.aspect == 1) {
+                // 16:9 横屏：画面贴向前置摄像头一侧，充电口一侧留出整条黑边放快门；
+                // 闪光 / 设置随之浮进预览框，视线中心更自然
+                newLeft = chargeOnRight() ? 0 : (w - newViewW);
+            } else {
+                newLeft = (w - newViewW) / 2;
+            }
+            buttonAnchorLeft = newLeft;
+            if (prefs.aspect == 0) {
+                // 4:3 横屏：按物理屏幕正中定位画面，而不是按 root 可用区居中
+                // （横屏刘海会让 root 左侧偏移约 114px，导致画面偏向快门一侧）
+                int[] loc = new int[2];
+                root.getLocationOnScreen(loc);
+                android.util.DisplayMetrics real = new android.util.DisplayMetrics();
+                getWindowManager().getDefaultDisplay().getRealMetrics(real);
+                newLeft = (real.widthPixels - newViewW) / 2 - loc[0];
+            }
         }
         boolean rectChanged = newViewW != previewViewW || newViewH != previewViewH
                 || newLeft != previewLeft || newTop != previewTop;
@@ -730,7 +809,7 @@ public class MainActivity extends Activity implements TextureView.SurfaceTexture
         previewTop = newTop;
 
         if (vw == lastVw && vh == lastVh && rot == lastRot
-                && insetTop == lastTop && insetBottom == lastBottom) {
+                && insetTop == lastTop && bottomReserve == lastBottom) {
             if (rectChanged) {
                 root.post(new Runnable() {
                     @Override
@@ -745,12 +824,16 @@ public class MainActivity extends Activity implements TextureView.SurfaceTexture
         lastVh = vh;
         lastRot = rot;
         lastTop = insetTop;
-        lastBottom = insetBottom;
+        lastBottom = bottomReserve;
 
+        // 绝对定位到 previewLeft / previewTop：和 applyCardLayout 用同一套坐标，
+        // 不受 FrameLayout CENTER+margin 在不同系统版本上的偏移影响
+        int layLeft = newLeft + (newViewW - vw) / 2;
+        int layTop = newTop + (newViewH - vh) / 2;
         FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(vw, vh);
-        lp.gravity = Gravity.CENTER;
-        lp.topMargin = insetTop;
-        lp.bottomMargin = insetBottom;
+        lp.gravity = Gravity.TOP | Gravity.START;
+        lp.leftMargin = layLeft - root.getPaddingLeft();
+        lp.topMargin = layTop - root.getPaddingTop();
         textureView.setRotation(rot);
         textureView.setLayoutParams(lp);
 
@@ -760,6 +843,108 @@ public class MainActivity extends Activity implements TextureView.SurfaceTexture
                 applyCardLayout();
             }
         });
+    }
+
+    // ---------------- 双指缩放 ----------------
+
+    private void setupZoomGesture() {
+        scaleDetector = new ScaleGestureDetector(this, new ScaleGestureDetector.SimpleOnScaleGestureListener() {
+            @Override
+            public boolean onScaleBegin(ScaleGestureDetector d) {
+                return !confirmMode && !takingPhoto && maxZoom > 1.01f;
+            }
+
+            @Override
+            public boolean onScale(ScaleGestureDetector d) {
+                setZoom(zoomRatio * d.getScaleFactor(), true);
+                return true;
+            }
+        });
+        tapDetector = new GestureDetector(this, new GestureDetector.SimpleOnGestureListener() {
+            @Override
+            public boolean onDoubleTap(MotionEvent e) {
+                if (confirmMode || maxZoom <= 1.01f) return false;
+                // 双击画面：1.0× ↔ 2.0× 快速切换（精细变焦仍用双指捏合）
+                setZoom(zoomRatio > 1.01f ? 1f : Math.min(2f, maxZoom), true);
+                return true;
+            }
+        });
+        textureView.setOnTouchListener(new View.OnTouchListener() {
+            @Override
+            public boolean onTouch(View v, MotionEvent ev) {
+                if (confirmMode || takingPhoto) return false;
+                boolean handled = scaleDetector.onTouchEvent(ev);
+                if (!scaleDetector.isInProgress() && ev.getPointerCount() == 1) {
+                    handled |= tapDetector.onTouchEvent(ev);
+                }
+                return handled;
+            }
+        });
+    }
+
+    private void setZoom(float target, boolean showBadge) {
+        float z = Math.max(1f, Math.min(maxZoom, target));
+        zoomRatio = z;
+        applyZoom();
+        if (showBadge) showZoomBadge(z);
+    }
+
+    private final Runnable hideZoomBadge = new Runnable() {
+        @Override
+        public void run() {
+            if (zoomBadge != null) zoomBadge.setVisibility(View.GONE);
+        }
+    };
+
+    private void showZoomBadge(float z) {
+        if (zoomBadge == null) return;
+        zoomBadge.setText(z < 1.05f ? "1.0×" : String.format(Locale.US, "%.1f×", z));
+        zoomBadge.setVisibility(View.VISIBLE);
+        ui.removeCallbacks(hideZoomBadge);
+        ui.postDelayed(hideZoomBadge, 1100);
+    }
+
+    /** 把 Camera2 变焦写进预览请求；拍照请求在 takePhoto() 里用同一倍率 */
+    private void applyZoom() {
+        final float z = zoomRatio;
+        if (bgHandler == null) return;
+        bgHandler().post(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    if (previewBuilder == null || captureSession == null || cameraDevice == null) return;
+                    if (Build.VERSION.SDK_INT >= 30) {
+                        previewBuilder.set(CaptureRequest.CONTROL_ZOOM_RATIO, z);
+                    } else {
+                        previewBuilder.set(CaptureRequest.SCALER_CROP_REGION, cropRegion(z));
+                    }
+                    captureSession.setRepeatingRequest(previewBuilder.build(), null, bgHandler());
+                } catch (Throwable ignored) {
+                }
+            }
+        });
+    }
+
+    /** API 24~29 用居中裁剪实现数码变焦 */
+    private Rect cropRegion(float z) {
+        if (activeArray == null || z <= 1.01f) return activeArray;
+        int cw = Math.max(1, (int) (activeArray.width() / z));
+        int ch = Math.max(1, (int) (activeArray.height() / z));
+        int left = Math.max(activeArray.left, activeArray.centerX() - cw / 2);
+        int top = Math.max(activeArray.top, activeArray.centerY() - ch / 2);
+        return new Rect(left, top,
+                Math.min(activeArray.right, left + cw),
+                Math.min(activeArray.bottom, top + ch));
+    }
+
+    /** 给任意 CaptureRequest 设置当前变焦倍率 */
+    private void applyZoomTo(CaptureRequest.Builder builder) {
+        if (builder == null) return;
+        if (Build.VERSION.SDK_INT >= 30) {
+            builder.set(CaptureRequest.CONTROL_ZOOM_RATIO, zoomRatio);
+        } else if (activeArray != null) {
+            builder.set(CaptureRequest.SCALER_CROP_REGION, cropRegion(zoomRatio));
+        }
     }
 
     private void startPreviewSession() {
@@ -774,9 +959,9 @@ public class MainActivity extends Activity implements TextureView.SurfaceTexture
             builder.addTarget(surface);
             builder.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE);
             builder.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON);
-            builder.set(CaptureRequest.FLASH_MODE, flashOn && !isFront
+            builder.set(CaptureRequest.FLASH_MODE, flashOn && !isFront && flashAvailable
                     ? CaptureRequest.FLASH_MODE_TORCH : CaptureRequest.FLASH_MODE_OFF);
-            applyCropRegion(builder);
+            applyZoomTo(builder);
             previewBuilder = builder;
 
             if (captureSession != null) {
@@ -796,6 +981,7 @@ public class MainActivity extends Activity implements TextureView.SurfaceTexture
                                 session.setRepeatingRequest(builder.build(), null, bgHandler());
                             } catch (Throwable ignored) {
                             }
+                            applyFlash();
                         }
 
                         @Override
@@ -814,72 +1000,42 @@ public class MainActivity extends Activity implements TextureView.SurfaceTexture
     }
 
     private void applyFlash() {
-        if (previewBuilder == null || captureSession == null) return;
-        try {
-            previewBuilder.set(CaptureRequest.FLASH_MODE, flashOn && !isFront
-                    ? CaptureRequest.FLASH_MODE_TORCH : CaptureRequest.FLASH_MODE_OFF);
-            captureSession.setRepeatingRequest(previewBuilder.build(), null, bgHandler());
-        } catch (Throwable ignored) {
-        }
-    }
-
-    // ---------------- 双指变焦 ----------------
-
-    /** 按当前倍率算裁切区域；相机不支持变焦时返回 null */
-    private Rect cropForZoom() {
-        if (activeArray == null || curZoom <= 1.001f) return null;
-        int w = activeArray.width();
-        int h = activeArray.height();
-        float ratio = 1f / Math.min(curZoom, maxZoom);
-        int dw = Math.round(w * ratio / 2f);
-        int dh = Math.round(h * ratio / 2f);
-        int cx = activeArray.centerX();
-        int cy = activeArray.centerY();
-        return new Rect(cx - dw, cy - dh, cx + dw, cy + dh);
-    }
-
-    private void applyCropRegion(CaptureRequest.Builder b) {
-        if (b == null || activeArray == null) return;
-        Rect crop = cropForZoom();
-        currentCrop = crop;
-        if (crop != null) {
-            try {
-                b.set(CaptureRequest.SCALER_CROP_REGION, crop);
-            } catch (Throwable ignored) {
+        final boolean want = flashOn && !isFront && flashAvailable;
+        if (bgHandler == null) bgHandler();
+        bgHandler().post(new Runnable() {
+            @Override
+            public void run() {
+                boolean ok = false;
+                try {
+                    if (previewBuilder != null && captureSession != null) {
+                        previewBuilder.set(CaptureRequest.CONTROL_AE_MODE,
+                                CaptureRequest.CONTROL_AE_MODE_ON);
+                        previewBuilder.set(CaptureRequest.FLASH_MODE,
+                                want ? CaptureRequest.FLASH_MODE_TORCH : CaptureRequest.FLASH_MODE_OFF);
+                        captureSession.setRepeatingRequest(previewBuilder.build(), null, bgHandler());
+                        ok = true;
+                    }
+                } catch (Throwable ignored) {
+                }
+                // 兜底：部分机型预览请求里的 TORCH 不生效，直接调系统手电筒
+                try {
+                    if (cameraId != null) {
+                        cameraManager.setTorchMode(cameraId, want);
+                        ok = true;
+                    }
+                } catch (Throwable ignored) {
+                }
+                if (want && !ok) {
+                    ui.post(new Runnable() {
+                        @Override
+                        public void run() {
+                            toast("闪光灯打不开，退出重进再试", 2200);
+                        }
+                    });
+                }
             }
-        }
+        });
     }
-
-    /** 改变倍率：预览与快门走同一块裁切，所见即所得 */
-    private void setZoom(float zoom, boolean showBadge) {
-        if (activeArray == null) return;
-        float nz = Math.max(1f, Math.min(maxZoom, zoom));
-        if (Math.abs(nz - curZoom) < 0.01f) return;
-        curZoom = nz;
-        if (previewBuilder != null && captureSession != null) {
-            try {
-                applyCropRegion(previewBuilder);
-                captureSession.setRepeatingRequest(previewBuilder.build(), null, bgHandler());
-            } catch (Throwable ignored) {
-            }
-        }
-        if (showBadge) showZoomBadge();
-    }
-
-    private void showZoomBadge() {
-        if (zoomBadge == null) return;
-        zoomBadge.setText(String.format(java.util.Locale.US, "%.1fx", curZoom));
-        zoomBadge.setVisibility(View.VISIBLE);
-        ui.removeCallbacks(hideZoom);
-        ui.postDelayed(hideZoom, 900);
-    }
-
-    private final Runnable hideZoom = new Runnable() {
-        @Override
-        public void run() {
-            if (zoomBadge != null) zoomBadge.setVisibility(View.GONE);
-        }
-    };
 
     private int getJpegOrientation() {
         int deviceOrientation;
@@ -895,7 +1051,7 @@ public class MainActivity extends Activity implements TextureView.SurfaceTexture
     }
 
     private void takePhoto() {
-        if (takingPhoto || confirming) return;
+        if (takingPhoto) return;
         if (captureSession == null || cameraDevice == null) {
             toast("相机还没准备好", 1500);
             return;
@@ -907,17 +1063,11 @@ public class MainActivity extends Activity implements TextureView.SurfaceTexture
             b.addTarget(imageReader.getSurface());
             b.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE);
             b.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON);
-            b.set(CaptureRequest.FLASH_MODE, flashOn && !isFront
+            b.set(CaptureRequest.FLASH_MODE, flashOn && !isFront && flashAvailable
                     ? CaptureRequest.FLASH_MODE_TORCH : CaptureRequest.FLASH_MODE_OFF);
             b.set(CaptureRequest.JPEG_ORIENTATION, getJpegOrientation());
             b.set(CaptureRequest.JPEG_QUALITY, (byte) 95);
-            // 成片跟着预览一起放大，所见即所得
-            if (currentCrop != null) {
-                try {
-                    b.set(CaptureRequest.SCALER_CROP_REGION, currentCrop);
-                } catch (Throwable ignored) {
-                }
-            }
+            applyZoomTo(b);
             captureSession.capture(b.build(), new CameraCaptureSession.CaptureCallback() {
             }, bgHandler());
             ui.postDelayed(new Runnable() {
@@ -991,13 +1141,13 @@ public class MainActivity extends Activity implements TextureView.SurfaceTexture
             WatermarkRenderer.draw(work, prefs, locationHelper);
 
             if (prefs.confirmShot) {
-                // 先不保存：等用户点 ✓
+                // 先不保存：进入确认态，原尺寸显示照片，快门=确认、翻转=返回
                 final Bitmap pending = work;
                 ui.post(new Runnable() {
                     @Override
                     public void run() {
                         resetShutter();
-                        showConfirm(pending);
+                        enterConfirm(pending);
                     }
                 });
                 return;
@@ -1129,17 +1279,32 @@ public class MainActivity extends Activity implements TextureView.SurfaceTexture
         float ratio = baseRatio * landFactor;
         int cardW = (int) (pw * ratio);
         int side = (int) (pw * 0.005f);   // 贴边约 5 像素
-        // 用画面真实边界，而不是屏幕居中：画面现在被上下工具条挤过位置了
+        // 用画面真实边界，而不是屏幕居中；横屏让开浮在画面上的闪光 / 设置栏
         int boxLeft = Math.max(0, previewLeft - root.getPaddingLeft());
+        int boxRight = Math.max(0, rootW - (previewLeft + pw) - root.getPaddingRight());
+        if (landscape) {
+            if (chargeOnRight()) boxLeft = Math.max(boxLeft, dp(64));
+            else boxRight = Math.max(boxRight, dp(64));
+        }
 
-        int bottomPad = Math.max(0, rootH - (previewTop + ph) - root.getPaddingBottom()) + side;
+        // 预览水印按照片同样的 3% 底边距贴住画面底边，做到所见即所得
+        int visualH = previewViewH > 0 ? previewViewH : ph;
+        int pictureBottom = previewTop + visualH;
+        int bottomInset = Math.max(side, (int) (visualH * 0.03f));
+        int bottomPad = Math.max(0, rootH - pictureBottom - root.getPaddingBottom()) + bottomInset;
         if (!landscape) {
             int barH = (bottomBar != null && bottomBar.getHeight() > 0)
                     ? bottomBar.getHeight() : dp(120);
             // landscape bar is MATCH_PARENT, so right after rotating back its
             // height is still the whole screen; that would push the card away
             if (barH > rootH / 3) barH = dp(120);
-            bottomPad = Math.max(bottomPad, barH + dp(8));
+            // 只有按钮栏真正压进画面时才抬高水印，留 10dp 呼吸间距；
+            // 按钮落在黑边里时水印保持贴画面底边，和照片位置完全一致
+            int barTop = (bottomBar != null && bottomBar.getHeight() > 0)
+                    ? bottomBar.getTop() : rootH - barH;
+            if (barTop < pictureBottom) {
+                bottomPad = Math.max(bottomPad, (rootH - barTop) + dp(10));
+            }
         }
 
         FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) target.getLayoutParams();
@@ -1154,7 +1319,7 @@ public class MainActivity extends Activity implements TextureView.SurfaceTexture
         } else if (prefs.pos == 2) {
             gravity |= Gravity.END;
             lp.leftMargin = 0;
-            lp.rightMargin = boxLeft + side;
+            lp.rightMargin = boxRight + side;
         } else {
             gravity |= Gravity.CENTER_HORIZONTAL;
             lp.leftMargin = 0;
@@ -1163,8 +1328,8 @@ public class MainActivity extends Activity implements TextureView.SurfaceTexture
         lp.gravity = gravity;
         target.setLayoutParams(lp);
 
-        wmCard.setVisibility(punch ? View.GONE : View.VISIBLE);
-        wmPunch.setVisibility(punch ? View.VISIBLE : View.GONE);
+        wmCard.setVisibility((punch || confirmMode) ? View.GONE : View.VISIBLE);
+        wmPunch.setVisibility((punch && !confirmMode) ? View.VISIBLE : View.GONE);
 
         // 和照片一致：完全不透明
         wmCard.setAlpha(1f);
@@ -1179,100 +1344,7 @@ public class MainActivity extends Activity implements TextureView.SurfaceTexture
         updateBrandBar();
         arrangeSideButtons(landscape);
         tuneBottomBar(landscape);
-        arrangeConfirmBar(landscape);
-        // 确认态里把预览水印藏掉：照片上已经烧录过水印了
-        if (confirming) {
-            wmCard.setVisibility(View.GONE);
-            wmPunch.setVisibility(View.GONE);
-        }
-    }
-
-    /** 确认条摆位：竖屏在底部一条，横屏改成右侧一列，跟快门条保持一致 */
-    private void arrangeConfirmBar(boolean landscape) {
-        if (confirmBar == null) return;
-        if (landscape) {
-            FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
-                    dp(72), FrameLayout.LayoutParams.MATCH_PARENT);
-            lp.gravity = Gravity.END;
-            confirmBar.setOrientation(LinearLayout.VERTICAL);
-            confirmBar.setPadding(0, dp(8), 0, dp(8));
-            confirmBar.setBackgroundResource(R.drawable.bg_side_fade_right);
-            confirmBar.setLayoutParams(lp);
-            if (btnRetake instanceof IconBtn) ((IconBtn) btnRetake).setCompact(true);
-            if (btnShareNow instanceof IconBtn) ((IconBtn) btnShareNow).setCompact(true);
-            tuneConfirmCircle(56);
-            if (btnRetake != null) {
-                LinearLayout.LayoutParams p = (LinearLayout.LayoutParams) btnRetake.getLayoutParams();
-                p.topMargin = dp(4);
-                p.bottomMargin = dp(4);
-                btnRetake.setLayoutParams(p);
-            }
-            if (btnShareNow != null) {
-                LinearLayout.LayoutParams p = (LinearLayout.LayoutParams) btnShareNow.getLayoutParams();
-                p.topMargin = dp(4);
-                p.bottomMargin = dp(4);
-                btnShareNow.setLayoutParams(p);
-            }
-        } else {
-            FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
-                    FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT);
-            lp.gravity = Gravity.BOTTOM;
-            confirmBar.setOrientation(LinearLayout.HORIZONTAL);
-            confirmBar.setPadding(0, dp(14), 0, dp(30));
-            confirmBar.setBackgroundResource(R.drawable.bg_bottom_fade);
-            confirmBar.setLayoutParams(lp);
-            if (btnRetake instanceof IconBtn) ((IconBtn) btnRetake).setCompact(false);
-            if (btnShareNow instanceof IconBtn) ((IconBtn) btnShareNow).setCompact(false);
-            tuneConfirmCircle(74);
-            if (btnRetake != null) {
-                LinearLayout.LayoutParams p = (LinearLayout.LayoutParams) btnRetake.getLayoutParams();
-                p.topMargin = 0;
-                p.bottomMargin = 0;
-                btnRetake.setLayoutParams(p);
-            }
-            if (btnShareNow != null) {
-                LinearLayout.LayoutParams p = (LinearLayout.LayoutParams) btnShareNow.getLayoutParams();
-                p.topMargin = 0;
-                p.bottomMargin = 0;
-                btnShareNow.setLayoutParams(p);
-            }
-        }
-        setConfirmBarVisible(confirming);
-        positionConfirmShot();
-    }
-
-    private void tuneConfirmCircle(int sizeDp) {
-        if (btnConfirm == null) return;
-        View circle = btnConfirm.findViewById(R.id.btnConfirmCircle);
-        if (circle != null) {
-            LinearLayout.LayoutParams p = (LinearLayout.LayoutParams) circle.getLayoutParams();
-            p.width = dp(sizeDp);
-            p.height = dp(sizeDp);
-            circle.setLayoutParams(p);
-        }
-        LinearLayout.LayoutParams lp = (LinearLayout.LayoutParams) btnConfirm.getLayoutParams();
-        lp.leftMargin = dp(26);
-        lp.rightMargin = dp(26);
-        btnConfirm.setLayoutParams(lp);
-    }
-
-    private void setConfirmBarVisible(boolean on) {
-        if (confirmBar != null) confirmBar.setVisibility(on ? View.VISIBLE : View.GONE);
-        if (confirmShot != null) confirmShot.setVisibility(on ? View.VISIBLE : View.GONE);
-    }
-
-    /** 冻结帧正好压在取景框上：尺寸、位置、比例都和实时预览一致 */
-    private void positionConfirmShot() {
-        if (confirmShot == null) return;
-        int w = previewViewW > 0 ? previewViewW : ViewGroup.LayoutParams.MATCH_PARENT;
-        int h = previewViewH > 0 ? previewViewH : ViewGroup.LayoutParams.MATCH_PARENT;
-        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(w, h);
-        lp.gravity = Gravity.TOP | Gravity.LEFT;
-        if (previewViewW > 0) {
-            lp.leftMargin = Math.max(0, previewLeft - root.getPaddingLeft());
-            lp.topMargin = Math.max(0, previewTop - root.getPaddingTop());
-        }
-        confirmShot.setLayoutParams(lp);
+        layoutConfirmImage();
     }
 
     private void styleRecordCardBg() {
@@ -1280,8 +1352,16 @@ public class MainActivity extends Activity implements TextureView.SurfaceTexture
         wmCard.setBackgroundColor(0x66000000);
     }
 
-    private void stylePunchCardBg() {
-        wmPunch.setBackgroundColor(0x66000000);
+    /** 打卡卡片：40% 黑底 + 左侧主色竖条，与照片水印完全一致的预览 */
+    private void stylePunchCardBg(int main, int barW, int cardW) {
+        if (wmPunch == null) return;
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(0x66000000);
+        GradientDrawable bar = new GradientDrawable();
+        bar.setColor(main);
+        LayerDrawable ld = new LayerDrawable(new Drawable[]{bg, bar});
+        ld.setLayerInset(1, 0, 0, Math.max(0, cardW - barW), 0);
+        wmPunch.setBackground(ld);
     }
 
     private void layoutRecordCard(int cardW) {
@@ -1304,7 +1384,7 @@ public class MainActivity extends Activity implements TextureView.SurfaceTexture
         // 地址行允许换行完整显示，别被挤成一行截断
         if (wmAddr != null) {
             wmAddr.setSingleLine(false);
-            wmAddr.setMaxLines(4);
+            wmAddr.setMaxLines(6);
             wmAddr.setEllipsize(null);
         }
         int labelW = (int) (rowPx * 6.6f);
@@ -1361,18 +1441,20 @@ public class MainActivity extends Activity implements TextureView.SurfaceTexture
     }
 
     private void layoutPunchCard(int cardW) {
-        stylePunchCardBg();
+        int main = prefs.theme == 1 ? 0xFF2F6BFF : 0xFFF26A21;
+        int barW = Math.max(2, (int) (cardW * 0.006f));
+        stylePunchCardBg(main, barW, cardW);
 
         float rowPx = cardW * 0.030f;
         int padX = Math.max(1, (int) (cardW * 0.015f));
         int padY = (int) (rowPx * 0.62f);
         wmPunch.setPadding(padX, padY, padX, padY);
-
-        int main = prefs.theme == 1 ? 0xFF2F6BFF : 0xFFF26A21;
+        int contentW = Math.max(10, cardW - padX * 2);
 
         float tagText = rowPx * 1.28f;
         applyTagStyle(punchTagText, tagText, main);
         applyTagStyle(pProject, tagText, main);
+        pProject.setMaxWidth((int) (cardW * 0.34f));
         if (punchTagText != null) {
             LinearLayout.LayoutParams lp =
                     (LinearLayout.LayoutParams) punchTagText.getLayoutParams();
@@ -1381,10 +1463,21 @@ public class MainActivity extends Activity implements TextureView.SurfaceTexture
         }
 
         pClock.setTextSize(TypedValue.COMPLEX_UNIT_PX, rowPx * 1.95f);
-        pDate.setTextSize(TypedValue.COMPLEX_UNIT_PX, rowPx * 0.85f);
+        // 日期空间按卡片宽度走，小卡自动缩一号，不和右上角工程名挤在一起
+        int dateMax = (int) (cardW * 0.30f);
+        float dateSize = dateMax < rowPx * 8.2f ? rowPx * 0.72f : rowPx * 0.85f;
+        pDate.setTextSize(TypedValue.COMPLEX_UNIT_PX, dateSize);
+        pDate.setMaxWidth(dateMax);
         pWeather.setTextSize(TypedValue.COMPLEX_UNIT_PX, rowPx * 0.86f);
         pLon.setTextSize(TypedValue.COMPLEX_UNIT_PX, rowPx * 0.86f);
         pAddr.setTextSize(TypedValue.COMPLEX_UNIT_PX, rowPx * 0.86f);
+        // 地址/天气/经纬度不越出卡片，长地址自动换行，与照片保持一致
+        pWeather.setMaxWidth(contentW);
+        pLon.setMaxWidth(contentW);
+        pAddr.setMaxWidth(contentW);
+        pAddr.setSingleLine(false);
+        pAddr.setMaxLines(8);
+        pAddr.setEllipsize(null);
 
         int gap = (int) (rowPx * 0.20f);
         setTopMargin(pWeather, (int) (gap * 0.9f));
@@ -1412,7 +1505,8 @@ public class MainActivity extends Activity implements TextureView.SurfaceTexture
     private void arrangeSideButtons(boolean landscape) {
         if (btnFlash == null || btnSettings == null || topBar == null || leftBar == null) return;
         if (landscape) {
-            leftBar.setVisibility(View.VISIBLE);
+            // 确认态不显示闪光/设置（保留占位，避免布局跳动）
+            leftBar.setVisibility(confirmMode ? View.INVISIBLE : View.VISIBLE);
             if (btnFlash.getParent() != leftBar) {
                 topBar.removeView(btnFlash);
                 topBar.removeView(btnSettings);
@@ -1439,13 +1533,13 @@ public class MainActivity extends Activity implements TextureView.SurfaceTexture
         updateFlashIcon();
     }
 
-    /** 竖屏顶栏：闪光和设置之间留 18dp，别挤在一起 */
+    /** 竖屏顶栏：闪光和设置之间留 4dp，紧凑不挤 */
     private void setTopBarMargin(View v) {
         ViewGroup.MarginLayoutParams mp = (ViewGroup.MarginLayoutParams) v.getLayoutParams();
         mp.leftMargin = 0;
         mp.topMargin = 0;
         mp.bottomMargin = 0;
-        mp.rightMargin = (v == btnFlash) ? dp(18) : 0;
+        mp.rightMargin = (v == btnFlash) ? dp(2) : 0;
         v.setLayoutParams(mp);
     }
 
@@ -1453,72 +1547,77 @@ public class MainActivity extends Activity implements TextureView.SurfaceTexture
         ViewGroup.MarginLayoutParams mp = (ViewGroup.MarginLayoutParams) v.getLayoutParams();
         mp.leftMargin = 0;
         mp.rightMargin = 0;
-        mp.topMargin = dp(16);
+        mp.topMargin = dp(6);
         mp.bottomMargin = 0;
         v.setLayoutParams(mp);
     }
 
     private void restyleBarButton(View v, boolean inBar) {
-        // 带文字的按钮自己管尺寸，横屏侧栏用紧凑版
-        if (v instanceof IconBtn) {
-            ((IconBtn) v).setCompact(inBar);
-            return;
-        }
         ViewGroup.LayoutParams lp = v.getLayoutParams();
-        if (inBar) {
-            lp.width = dp(50);
-            lp.height = dp(50);
-        } else {
-            lp.width = dp(42);
-            lp.height = dp(42);
-        }
+        lp.width = dp(44);
+        lp.height = dp(44);
         v.setLayoutParams(lp);
-        if (v instanceof ImageView) {
-            int pad = inBar ? dp(12) : dp(9);
-            ((ImageView) v).setPadding(pad, pad, pad, pad);
-        }
     }
 
     private void updateFlashIcon() {
         if (btnFlash == null) return;
-        // 开：图标与边框变琥珀色、按钮底色点亮；关：恢复白色
-        btnFlash.setIconTint(flashOn ? 0xFFF59E0B : 0xFFFFFFFF);
-        btnFlash.setActivated(flashOn);
+        boolean usable = flashAvailable && !isFront;
+        int color = !usable ? 0x80FFFFFF : (flashOn ? uiMainColor() : 0xFFFFFFFF);
+        btnFlash.setCompoundDrawableTintList(ColorStateList.valueOf(color));
+        btnFlash.setTextColor(color);
     }
 
-    /** 竖屏：底部一排；横屏：竖排贴右侧黑边，完全不挡画面 */
+    /** 竖屏：底部一排；横屏：竖排贴充电口一侧黑边，快门永远在充电口这边 */
     private void tuneBottomBar(boolean landscape) {
         if (bottomBar == null) return;
         FrameLayout.LayoutParams blp;
+        boolean right = landscape && chargeOnRight();
         if (landscape) {
-            // 横屏：右侧一列，靠渐隐背景托住按钮，不再压一块实心色
-            blp = new FrameLayout.LayoutParams(dp(72), FrameLayout.LayoutParams.MATCH_PARENT, Gravity.END);
+            // 横屏：按钮栏占满充电口一侧的整条黑边，快门自然落在「屏幕边缘 ↔ 预览画面」正中
+            int rootW = root.getWidth();
+            int blackW = right
+                    ? rootW - (buttonAnchorLeft + previewViewW)
+                    : buttonAnchorLeft;
+            if (blackW < dp(76)) blackW = dp(76);
+            blp = new FrameLayout.LayoutParams(blackW, FrameLayout.LayoutParams.MATCH_PARENT,
+                    right ? Gravity.END : Gravity.START);
             bottomBar.setOrientation(LinearLayout.VERTICAL);
-            bottomBar.setBackgroundResource(R.drawable.bg_side_fade_right);
+            bottomBar.setBackgroundResource(right ? R.drawable.bg_side_fade_right : R.drawable.bg_side_fade_left);
             bottomBar.setPadding(0, 0, 0, 0);
         } else {
-            // 竖屏：底部一条，背景自下而上渐隐，画面不再被生硬的色块切断
-            blp = new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT,
-                    FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM);
+            // 竖屏：按钮栏占满「预览底边 ↔ 屏幕底边」这条黑边，快门在黑边正中，
+            // 既贴不到屏幕下沿，也压不到画面和水印
+            int rootH = root.getHeight();
+            int picBottom = previewTop + previewViewH;
+            int blackH = rootH - picBottom - root.getPaddingBottom();
+            if (blackH < dp(76)) blackH = dp(76);
+            blp = new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, blackH,
+                    Gravity.TOP | Gravity.START);
+            blp.topMargin = Math.max(0, picBottom - root.getPaddingTop());
             bottomBar.setOrientation(LinearLayout.HORIZONTAL);
             bottomBar.setBackgroundResource(R.drawable.bg_bottom_fade);
-            bottomBar.setPadding(0, dp(14), 0, dp(30));
+            bottomBar.setPadding(0, 0, 0, 0);
         }
         bottomBar.setGravity(Gravity.CENTER);
         bottomBar.setLayoutParams(blp);
 
-        // 左侧栏（横屏放闪光/设置）同样用渐隐，避免压住画面
+        // 闪光 / 设置：横屏贴前置摄像头一侧，16:9 时浮进预览框内
         if (leftBar != null) {
             if (landscape) {
-                leftBar.setBackgroundResource(R.drawable.bg_side_fade_left);
+                FrameLayout.LayoutParams llp = (FrameLayout.LayoutParams) leftBar.getLayoutParams();
+                llp.gravity = right ? Gravity.START : Gravity.END;
+                llp.leftMargin = 0;
+                llp.rightMargin = 0;
+                leftBar.setLayoutParams(llp);
+                leftBar.setBackgroundResource(right ? R.drawable.bg_side_fade_left : R.drawable.bg_side_fade_right);
             } else {
                 leftBar.setBackgroundColor(0x00000000);
             }
         }
 
-        // 顶栏：紧贴状态栏、整条铺满；横屏时让开左侧按钮栏
+        // 顶栏：紧贴状态栏、整条铺满；横屏时让开充电口一侧的快门按钮栏
         if (topBar != null) {
-            topBar.setPadding(dp(14), dp(4), dp(10), dp(4));
+            topBar.setPadding(dp(14) + (landscape && !right ? dp(64) : 0), dp(4), dp(10), dp(4));
             try {
                 FrameLayout.LayoutParams tlp = (FrameLayout.LayoutParams) topBar.getLayoutParams();
                 tlp.leftMargin = 0;
@@ -1543,29 +1642,46 @@ public class MainActivity extends Activity implements TextureView.SurfaceTexture
             if (b.getParent() != bottomBar) continue;
             boolean shutter = (b == btnShutter);
             if (shutter) {
-                setViewSize(b, landscape ? dp(56) : dp(74));
-            } else if (b instanceof IconBtn) {
-                ((IconBtn) b).setCompact(landscape);
-            } else {
-                setViewSize(b, landscape ? dp(50) : dp(60));
-                if (b instanceof ImageView) {
-                    int pad = Math.round((landscape ? dp(50) : dp(60)) * 0.25f);
-                    ((ImageView) b).setPadding(pad, pad, pad, pad);
-                }
+                // 拍照按钮两种比例下统一放大，横竖屏都好按
+                setViewSize(b, dp(76));
+            } else if (b instanceof TextView) {
+                // 翻转 / 分享同步放大，配合更大的字号更容易辨认
+                ViewGroup.LayoutParams lp = b.getLayoutParams();
+                lp.width = dp(62);
+                lp.height = dp(54);
+                b.setLayoutParams(lp);
             }
             ViewGroup.MarginLayoutParams mp = (ViewGroup.MarginLayoutParams) b.getLayoutParams();
             if (landscape) {
                 mp.leftMargin = 0;
                 mp.rightMargin = 0;
-                mp.topMargin = dp(14);
-                mp.bottomMargin = 0;
+                // 横屏是右侧竖排：翻转/分享离快门再远一些，别挨太近误触
+                if (b == btnSwitch) {
+                    mp.topMargin = dp(2);
+                    mp.bottomMargin = dp(22);
+                } else if (b == btnShare) {
+                    mp.topMargin = dp(22);
+                    mp.bottomMargin = dp(2);
+                } else {
+                    mp.topMargin = 0;
+                    mp.bottomMargin = 0;
+                }
             } else {
-                mp.leftMargin = shutter ? dp(26) : 0;
-                mp.rightMargin = shutter ? dp(26) : 0;
+                mp.leftMargin = shutter ? dp(24) : 0;
+                mp.rightMargin = shutter ? dp(24) : 0;
                 mp.topMargin = 0;
                 mp.bottomMargin = 0;
             }
             b.setLayoutParams(mp);
+        }
+        // 底栏尺寸确定后再校正一次取景框，保证按钮永远落在黑边里（参数不变会自动停止）
+        if (!landscape && root != null) {
+            root.post(new Runnable() {
+                @Override
+                public void run() {
+                    fitPreviewView();
+                }
+            });
         }
     }
 
@@ -1584,9 +1700,8 @@ public class MainActivity extends Activity implements TextureView.SurfaceTexture
         final Dialog dialog = new Dialog(this, R.style.AppDialog);
         dialog.setContentView(R.layout.dialog_settings);
 
-        final EditText etTitle = dialog.findViewById(R.id.etTitle);
-        final EditText etProject = dialog.findViewById(R.id.etProject);
-        final EditText etAddr = dialog.findViewById(R.id.etAddr);
+        final EditText etPinAddr = dialog.findViewById(R.id.etPinAddr);
+        final TextView pinHint = dialog.findViewById(R.id.pinHint);
         final RadioGroup rgStyle = dialog.findViewById(R.id.rgStyle);
         final RadioGroup rgTheme = dialog.findViewById(R.id.rgTheme);
         final RadioGroup rgSize = dialog.findViewById(R.id.rgSize);
@@ -1607,16 +1722,20 @@ public class MainActivity extends Activity implements TextureView.SurfaceTexture
                     : "软件作者：王占晶  ·  世耀工程专用  ·  v" + ver);
         }
 
-        etProject.setText(prefs.project);
-        etProject.setSelection(etProject.getText().length());
-        etTitle.setText(prefs.title);
-        etTitle.setSelection(etTitle.getText().length());
-        etAddr.setText(prefs.addrExtra);
-        etAddr.setSelection(etAddr.getText().length());
+        String cleanPin = LocationHelper.cleanAddress(prefs.pinAddr);
+        etPinAddr.setText(cleanPin);
+        etPinAddr.setSelection(cleanPin.length());
+        final String pinDefaultHint = "站在厂区里点「锁定」，以后附近 150 米内拍照固定用上面的地址，不再飘到隔壁厂区；走出范围自动恢复实时定位。";
+        if (prefs.pinAddr != null && prefs.pinAddr.length() > 0 && prefs.pinLat != 0 && prefs.pinLon != 0) {
+            pinHint.setText("已锁定（附近 " + prefs.pinRadius + " 米内固定用此地址）：" + cleanPin);
+        } else {
+            pinHint.setText(pinDefaultHint);
+        }
 
         rgStyle.check(prefs.style == 1 ? R.id.rbPunch : R.id.rbRecord);
         rgTheme.check(prefs.theme == 1 ? R.id.rbBlue : R.id.rbOrange);
         final int origStyle = prefs.style;
+        final int origTheme = prefs.theme;
         final int origRecord = prefs.sizeRecord;
         final int origPunch = prefs.sizePunch;
         int startSize = prefs.style == 1 ? prefs.sizePunch : prefs.sizeRecord;
@@ -1653,11 +1772,64 @@ public class MainActivity extends Activity implements TextureView.SurfaceTexture
             }
         });
 
+        // 常用厂区锁定：把当前坐标和准确地址固定下来，挡住 GPS 漂移
+        dialog.findViewById(R.id.btnPinHere).setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                if (!locationHelper.hasFix) {
+                    Toast.makeText(MainActivity.this, "还没定位成功，请稍等几秒再点", Toast.LENGTH_SHORT).show();
+                    return;
+                }
+                String addr = etPinAddr.getText().toString().trim();
+                if (addr.length() == 0) addr = locationHelper.address;
+                if (addr.length() == 0) {
+                    Toast.makeText(MainActivity.this, "还没取到地址，请先在上面填准确地址", Toast.LENGTH_SHORT).show();
+                    return;
+                }
+                prefs.pinAddr = addr;
+                prefs.pinLat = locationHelper.lat;
+                prefs.pinLon = locationHelper.lon;
+                prefs.pinRadius = 150;
+                prefs.save(MainActivity.this);
+                applyPinnedPlace();
+                pinHint.setText("已锁定（附近 150 米内固定用此地址）：" + addr);
+                Toast.makeText(MainActivity.this, "已锁定常用厂区，附近 150 米内不再漂移", Toast.LENGTH_SHORT).show();
+            }
+        });
+
+        dialog.findViewById(R.id.btnPinClear).setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                prefs.pinAddr = "";
+                prefs.pinLat = 0;
+                prefs.pinLon = 0;
+                prefs.pinRadius = 150;
+                prefs.save(MainActivity.this);
+                applyPinnedPlace();
+                etPinAddr.setText("");
+                pinHint.setText(pinDefaultHint);
+                locationHelper.refreshNow();
+                Toast.makeText(MainActivity.this, "已清除锁定，恢复实时定位", Toast.LENGTH_SHORT).show();
+            }
+        });
+
+        // 配色即时生效：点一下橙色，水印和整个设置界面马上跟着变
+        rgTheme.setOnCheckedChangeListener(new RadioGroup.OnCheckedChangeListener() {
+            @Override
+            public void onCheckedChanged(RadioGroup group, int checkedId) {
+                prefs.theme = checkedId == R.id.rbBlue ? 1 : 0;
+                styleDialogTheme(dialog);
+                applyCardLayout();
+                refreshWatermarkPreview();
+            }
+        });
+
         dialog.findViewById(R.id.btnCancel).setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                // 取消就把刚才点的样式和大小退回去
+                // 取消就把刚才点的样式、大小和配色退回去
                 prefs.style = origStyle;
+                prefs.theme = origTheme;
                 prefs.sizeRecord = origRecord;
                 prefs.sizePunch = origPunch;
                 applyCardLayout();
@@ -1669,9 +1841,6 @@ public class MainActivity extends Activity implements TextureView.SurfaceTexture
         dialog.findViewById(R.id.btnSave).setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                prefs.title = etTitle.getText().toString().trim();
-                prefs.project = etProject.getText().toString().trim();
-                prefs.addrExtra = etAddr.getText().toString().trim();
                 int prevAspect = prefs.aspect;
                 prefs.aspect = rgAspect.getCheckedRadioButtonId() == R.id.rb169 ? 1 : 0;
                 boolean aspectChanged = prevAspect != prefs.aspect;
@@ -1713,110 +1882,180 @@ public class MainActivity extends Activity implements TextureView.SurfaceTexture
         });
 
         dialog.show();
+        styleDialogTheme(dialog);
         Window window = dialog.getWindow();
         if (window != null) {
             DisplayMetrics dm = getResources().getDisplayMetrics();
-            window.setLayout((int) (dm.widthPixels * 0.92f), (int) (dm.heightPixels * 0.86f));
+            boolean land = dm.widthPixels > dm.heightPixels;
+            int w = land ? Math.min((int) (dm.widthPixels * 0.92f), dp(460))
+                    : (int) (dm.widthPixels * 0.92f);
+            int h = (int) (dm.heightPixels * (land ? 0.90f : 0.86f));
+            window.setLayout(w, h);
         }
     }
 
-    /** 拍完先看：全屏预览，点 ✓ 才保存并分享，点 × 直接丢弃 */
-    /**
-     * 拍完就地确认：不弹窗、不转场。
-     * 冻结帧按取景框原位铺上，底部快门原位变「确认」，左边「重拍」右边「分享」。
-     */
-    private void showConfirm(final Bitmap photo) {
-        if (photo == null) return;
-        if (pendingShot != null && pendingShot != photo) {
-            pendingShot.recycle();
+    /** 全局主色：蓝(默认) / 橙 */
+    private int uiMainColor() {
+        return prefs != null && prefs.theme == 1 ? 0xFF2F6BFF : 0xFFF26A21;
+    }
+
+    private int uiTitleStartColor() {
+        return prefs != null && prefs.theme == 1 ? 0xFF2F7BFF : 0xFFF97316;
+    }
+
+    private int uiTitleEndColor() {
+        return prefs != null && prefs.theme == 1 ? 0xFF1B4FD6 : 0xFFE2570A;
+    }
+
+    /** 设置界面跟随全局配色：标题条、主按钮、单选/复选全部换色 */
+    private void styleDialogTheme(Dialog dialog) {
+        if (dialog == null) return;
+        int main = uiMainColor();
+        View title = dialog.findViewById(R.id.dlgTitle);
+        if (title != null) {
+            GradientDrawable g = new GradientDrawable(
+                    GradientDrawable.Orientation.LEFT_RIGHT,
+                    new int[]{uiTitleStartColor(), uiTitleEndColor()});
+            float r = 20f * getResources().getDisplayMetrics().density;
+            g.setCornerRadii(new float[]{r, r, r, r, 0, 0, 0, 0});
+            title.setBackground(g);
         }
-        pendingShot = photo;
-        confirming = true;
-
-        if (confirmShot != null) confirmShot.setImageBitmap(photo);
-        // 预览水印先藏起来，照片上已经烧录过了，不然会看到两层
-        if (wmCard != null) wmCard.setVisibility(View.GONE);
-        if (wmPunch != null) wmPunch.setVisibility(View.GONE);
-        if (topBar != null) topBar.setVisibility(View.GONE);
-        if (bottomBar != null) bottomBar.setVisibility(View.GONE);
-        if (zoomBadge != null) zoomBadge.setVisibility(View.GONE);
-
-        boolean landscape = root != null && root.getWidth() > root.getHeight();
-        arrangeConfirmBar(landscape);
-        positionConfirmShot();
-        setConfirmBarVisible(true);
-        confirmShot.bringToFront();
-        confirmBar.bringToFront();
-    }
-
-    /** 退出确认态，回到取景界面 */
-    private void exitConfirm() {
-        confirming = false;
-        if (confirmShot != null) {
-            confirmShot.setImageBitmap(null);
-            confirmShot.setVisibility(View.GONE);
+        int[] primaryIds = new int[]{R.id.btnPinHere, R.id.btnSave};
+        for (int id : primaryIds) {
+            View v = dialog.findViewById(id);
+            if (v != null) {
+                GradientDrawable g = new GradientDrawable();
+                g.setColor(main);
+                g.setCornerRadius(12f * getResources().getDisplayMetrics().density);
+                v.setBackground(g);
+            }
         }
-        setConfirmBarVisible(false);
-        if (topBar != null) topBar.setVisibility(View.VISIBLE);
-        if (bottomBar != null) bottomBar.setVisibility(View.VISIBLE);
-        applyCardLayout();
+        ColorStateList tint = new ColorStateList(
+                new int[][]{{android.R.attr.state_checked}, {}},
+                new int[]{main, 0xFFB4BCC8});
+        View content = dialog.getWindow() != null ? dialog.getWindow().getDecorView() : null;
+        if (content != null) tintChecks(content, tint);
     }
 
-    /** 左键「重拍」：丢掉这张，马上可以按快门 */
-    private void discardShot() {
-        Bitmap b = pendingShot;
-        pendingShot = null;
-        exitConfirm();
-        if (b != null) b.recycle();
-        toast("已丢弃，重新拍一张", 1600);
+    private void tintChecks(View v, ColorStateList tint) {
+        if (v instanceof CompoundButton) {
+            ((CompoundButton) v).setButtonTintList(tint);
+        }
+        if (v instanceof ViewGroup) {
+            ViewGroup g = (ViewGroup) v;
+            for (int i = 0; i < g.getChildCount(); i++) tintChecks(g.getChildAt(i), tint);
+        }
     }
 
-    /** 中键「确认」 / 右键「分享」 */
-    private void confirmSave(final boolean share) {
-        final Bitmap photo = pendingShot;
-        if (photo == null) {
-            exitConfirm();
+    // ---------------- 拍照确认：照片和取景一样大，按钮就地切换 ----------------
+
+    /** 进入确认态：照片按取景画面原尺寸显示；快门变确认、翻转变返回 */
+    private void enterConfirm(final Bitmap photo) {
+        if (photo == null || photo.isRecycled()) return;
+        if (confirmImage == null) {
+            photo.recycle();
             return;
         }
-        pendingShot = null;
-        exitConfirm();
-        if (share) {
-            saveAndShare(photo);
+        if (confirmBitmap != null && confirmBitmap != photo && !confirmBitmap.isRecycled()) {
+            confirmImage.setImageBitmap(null);
+            confirmBitmap.recycle();
+        }
+        confirmBitmap = photo;
+        confirmMode = true;
+        confirmImage.setImageBitmap(photo);
+        applyConfirmButtons();
+        applyCardLayout();
+        if (hintView != null) hintView.setVisibility(View.GONE);
+    }
+
+    /** 退出确认态，恢复拍照界面（不负责回收位图） */
+    private void leaveConfirm() {
+        confirmMode = false;
+        if (confirmImage != null) {
+            confirmImage.setImageBitmap(null);
+            confirmImage.setVisibility(View.GONE);
+        }
+        applyConfirmButtons();
+        applyCardLayout();
+        refreshWatermarkPreview();
+    }
+
+    /** 确认：保存并分享 */
+    private void acceptConfirm() {
+        if (!confirmMode || confirmBitmap == null) return;
+        final Bitmap photo = confirmBitmap;
+        confirmBitmap = null;
+        // 保存期间先锁住快门，避免连点又触发拍照
+        if (btnShutter != null) btnShutter.setEnabled(false);
+        leaveConfirm();
+        saveAndShare(photo);
+    }
+
+    /** 返回：丢掉这张照片，回到取景画面重新拍 */
+    private void cancelConfirm() {
+        if (!confirmMode) return;
+        final Bitmap photo = confirmBitmap;
+        confirmBitmap = null;
+        leaveConfirm();
+        if (photo != null && !photo.isRecycled()) photo.recycle();
+        toast("已返回，重新拍一张", 1600);
+    }
+
+    /** 确认态按钮：快门=确认（绿勾），翻转=返回（箭头）；其余按钮隐藏但保留占位，位置不跳 */
+    private void applyConfirmButtons() {
+        if (btnSwitch == null || btnShutter == null) return;
+        if (confirmMode) {
+            btnSwitch.setText("返回");
+            btnSwitch.setCompoundDrawablesWithIntrinsicBounds(0, R.drawable.ic_back, 0, 0);
+            btnShutter.setBackgroundResource(R.drawable.btn_confirm);
+            if (btnShare != null) btnShare.setVisibility(View.INVISIBLE);
+            if (btnFlash != null) btnFlash.setVisibility(View.INVISIBLE);
+            if (btnSettings != null) btnSettings.setVisibility(View.INVISIBLE);
         } else {
-            saveOnly(photo);
+            btnSwitch.setText("翻转");
+            btnSwitch.setCompoundDrawablesWithIntrinsicBounds(0, R.drawable.ic_camera_flip, 0, 0);
+            btnShutter.setBackgroundResource(R.drawable.btn_shutter);
+            if (btnShare != null) btnShare.setVisibility(View.VISIBLE);
+            if (btnFlash != null) btnFlash.setVisibility(View.VISIBLE);
+            if (btnSettings != null) btnSettings.setVisibility(View.VISIBLE);
+        }
+        if (leftBar != null) {
+            boolean landscape = root != null && root.getWidth() > root.getHeight();
+            leftBar.setVisibility(landscape ? (confirmMode ? View.INVISIBLE : View.VISIBLE) : View.GONE);
         }
     }
 
-    /** 点确认后：只存相册 */
-    private void saveOnly(final Bitmap photo) {
-        toast("正在保存…", 1200);
-        new Thread(new Runnable() {
-            @Override
-            public void run() {
-                final Uri uri = saveToGallery(photo);
-                ui.post(new Runnable() {
-                    @Override
-                    public void run() {
-                        photo.recycle();
-                        if (uri != null) {
-                            lastSavedUri = uri;
-                            if (btnShare != null) {
-                                btnShare.setEnabled(true);
-                                btnShare.setAlpha(1f);
-                            }
-                            toast("已保存 · 点「分享」可发微信", 2000);
-                        } else {
-                            toast(Build.VERSION.SDK_INT < 29 && !hasStoragePermission()
-                                    ? "保存失败：缺存储权限，去设置里打开"
-                                    : "保存失败，请重试", 3000);
-                        }
-                    }
-                });
-            }
-        }).start();
+    /** 确认照片铺在和取景画面完全相同的区域，不缩小、不裁切 */
+    private void layoutConfirmImage() {
+        if (confirmImage == null) return;
+        if (!confirmMode) {
+            confirmImage.setVisibility(View.GONE);
+            return;
+        }
+        if (root == null) return;
+        int w = previewViewW, h = previewViewH, left = previewLeft, top = previewTop;
+        // 取景框可能旋转过，用它的实际中心算可视区域，保证和预览严丝合缝
+        if (textureView != null && textureView.getWidth() > 0 && textureView.getHeight() > 0
+                && previewViewW > 0 && previewViewH > 0) {
+            int cx = textureView.getLeft() + textureView.getWidth() / 2;
+            int cy = textureView.getTop() + textureView.getHeight() / 2;
+            left = cx - previewViewW / 2;
+            top = cy - previewViewH / 2;
+        }
+        if (w <= 0 || h <= 0) return;
+        FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) confirmImage.getLayoutParams();
+        lp.width = w;
+        lp.height = h;
+        lp.gravity = Gravity.TOP | Gravity.START;
+        lp.leftMargin = Math.max(0, left - root.getPaddingLeft());
+        lp.topMargin = Math.max(0, top - root.getPaddingTop());
+        lp.rightMargin = 0;
+        lp.bottomMargin = 0;
+        confirmImage.setLayoutParams(lp);
+        confirmImage.setVisibility(View.VISIBLE);
     }
 
-    /** 点对勾后：存相册 → 打开分享 */
+    /** 点确认后：存相册 → 打开分享 */
     private void saveAndShare(final Bitmap photo) {
         toast("正在保存…", 1200);
         new Thread(new Runnable() {
@@ -1827,6 +2066,7 @@ public class MainActivity extends Activity implements TextureView.SurfaceTexture
                     @Override
                     public void run() {
                         photo.recycle();
+                        resetShutter();     // 保存结束，放开快门
                         if (uri != null) {
                             lastSavedUri = uri;
                             if (btnShare != null) {
@@ -1860,16 +2100,6 @@ public class MainActivity extends Activity implements TextureView.SurfaceTexture
         } catch (Throwable t) {
             toast("没找到可分享的应用", 2000);
         }
-    }
-
-    @Override
-    public void onBackPressed() {
-        // 确认态下按返回 = 重拍（不保存）
-        if (confirming) {
-            discardShot();
-            return;
-        }
-        super.onBackPressed();
     }
 
     private void toast(String msg, int ms) {

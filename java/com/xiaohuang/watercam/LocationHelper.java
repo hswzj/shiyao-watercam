@@ -12,7 +12,6 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.Looper;
-import android.util.Log;
 
 import org.json.JSONObject;
 
@@ -22,8 +21,6 @@ import java.net.HttpURLConnection;
 import java.net.URL;
 import java.util.List;
 import java.util.Locale;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 
 /**
  * 定位 + 逆地理 + 天气。
@@ -31,8 +28,6 @@ import java.util.regex.Pattern;
  * 天气用 Open-Meteo（免费、不用申请 key）。
  */
 public class LocationHelper {
-
-    private static final String TAG = "WatermarkCam";
 
     public interface Listener {
         void onUpdated();
@@ -42,9 +37,40 @@ public class LocationHelper {
     public volatile double lon = 0;
     public volatile boolean hasFix = false;
     public volatile String address = "";
-    /** 地址附近的公司/厂区/单位名，单独存，水印按"…路x号 + 公司名 + 附近"拼 */
-    public volatile String poi = "";
     public volatile String weather = "";
+
+    /** 常用厂区校准：人在此范围内时固定用校准地址，不受 GPS 漂移影响 */
+    public static class PinnedPlace {
+        public double lat;
+        public double lon;
+        public int radius = 150;
+        public String address = "";
+
+        public boolean valid() {
+            return address != null && address.trim().length() > 0
+                    && lat != 0 && lon != 0 && radius > 0;
+        }
+
+        public boolean contains(double la, double lo) {
+            if (!valid()) return false;
+            return distanceMeters(lat, lon, la, lo) <= radius;
+        }
+    }
+
+    /** 球面距离（米），纯 Java 实现，便于独立验证 */
+    static float distanceMeters(double la1, double lo1, double la2, double lo2) {
+        double dLat = Math.toRadians(la2 - la1);
+        double dLon = Math.toRadians(lo2 - lo1);
+        double a = Math.sin(dLat / 2) * Math.sin(dLat / 2)
+                + Math.cos(Math.toRadians(la1)) * Math.cos(Math.toRadians(la2))
+                * Math.sin(dLon / 2) * Math.sin(dLon / 2);
+        return (float) (6371000.0 * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a)));
+    }
+
+    private volatile PinnedPlace pinned;
+    private boolean inPin = false;
+    private Location bestSample;
+    private long sampleStartMs = 0;
 
     /** 上次成功取到天气的时间；失败时用它安排重试 */
     private long lastWeatherMs = 0;
@@ -90,28 +116,37 @@ public class LocationHelper {
             lm = (LocationManager) ctx.getSystemService(Context.LOCATION_SERVICE);
             if (lm == null) return;
 
-            // 先用最近的缓存位置，界面马上有数
+            // 先用缓存位置，界面马上有数；按"时间新 + 精度好"挑，误差太大的缓存直接丢掉
             Location last = null;
+            float bestScore = Float.MAX_VALUE;
             String[] providers = {LocationManager.GPS_PROVIDER,
                     LocationManager.NETWORK_PROVIDER, LocationManager.PASSIVE_PROVIDER};
             for (String p : providers) {
                 try {
                     if (!lm.isProviderEnabled(p)) continue;
                     Location l1 = lm.getLastKnownLocation(p);
-                    if (l1 != null && (last == null || l1.getTime() > last.getTime())) last = l1;
+                    if (l1 == null) continue;
+                    long age = System.currentTimeMillis() - l1.getTime();
+                    if (age < 0 || age > 3 * 60 * 1000L) continue;
+                    float acc = l1.hasAccuracy() ? l1.getAccuracy() : 500f;
+                    if (acc > 200f) continue;      // 误差两百米以上的缓存容易落到隔壁厂区
+                    float score = age / 1000f + acc * 2f;
+                    if (score < bestScore) {
+                        bestScore = score;
+                        last = l1;
+                    }
                 } catch (Throwable ignored) {
                 }
             }
-            // 系统缓存可能是几小时前的位置，太旧就不要，等新的
-            if (last != null && System.currentTimeMillis() - last.getTime() < 3 * 60 * 1000L) {
-                applyLocation(last);
-            }
+            if (last != null) applyLocation(last);
+
+            bestSample = null;
+            sampleStartMs = System.currentTimeMillis();
 
             locListener = new LocationListener() {
                 @Override
                 public void onLocationChanged(Location location) {
-                    applyLocation(location);
-                    stopUpdates();
+                    considerSample(location);
                 }
 
                 @Override
@@ -136,18 +171,65 @@ public class LocationHelper {
             } catch (Throwable ignored) {
             }
 
-            // 12 秒还没拿到点就收工，用缓存位置
-            main.postDelayed(new Runnable() {
-                @Override
-                public void run() {
-                    stopUpdates();
-                }
-            }, 12000);
+            // 最多采 12 秒，期间挑精度最好的点，避免第一次网络定位飘到隔壁厂区
+            main.removeCallbacks(sampleFinish);
+            main.postDelayed(sampleFinish, 12000);
         } catch (Throwable ignored) {
         }
     }
 
+    /** 采样结束：用目前精度最好的点收工 */
+    private final Runnable sampleFinish = new Runnable() {
+        @Override
+        public void run() {
+            if (bestSample != null) applyLocation(bestSample);
+            bestSample = null;
+            stopUpdates();
+        }
+    };
+
+    /** 连续采点，只留精度更高的；定位够准就提前收工 */
+    private void considerSample(Location l) {
+        if (l == null) return;
+        double la = l.getLatitude(), lo = l.getLongitude();
+        if (la == 0 && lo == 0) return;
+        float acc = l.hasAccuracy() ? l.getAccuracy() : 500f;
+        if (acc > 250f) return;                 // 误差超 250 米的点直接丢掉
+        if (bestSample == null || sampleScore(l) < sampleScore(bestSample)) {
+            bestSample = l;
+        }
+        long elapsed = System.currentTimeMillis() - sampleStartMs;
+        if ((acc <= 25f && elapsed >= 3000L) || (acc <= 60f && elapsed >= 6000L)) {
+            main.removeCallbacks(sampleFinish);
+            sampleFinish.run();
+        }
+    }
+
+    /** 越小越好：精度权重高于时间 */
+    private static float sampleScore(Location l) {
+        long age = Math.max(0L, System.currentTimeMillis() - l.getTime());
+        float acc = l.hasAccuracy() ? l.getAccuracy() : 500f;
+        return age / 1000f + acc * 2f;
+    }
+
+    /** 设置/取消常用厂区锁定，立即生效 */
+    public void setPinned(PinnedPlace p) {
+        pinned = p;
+        if (p != null && p.valid()) {
+            lat = p.lat;
+            lon = p.lon;
+            hasFix = true;
+            inPin = true;
+            String cleaned = cleanAddress(p.address);
+            address = cleaned.length() > 0 ? cleaned : p.address;
+        } else {
+            inPin = false;
+        }
+        notifyUpdate();
+    }
+
     private void stopUpdates() {
+        main.removeCallbacks(sampleFinish);
         try {
             if (lm != null && locListener != null) lm.removeUpdates(locListener);
         } catch (Throwable ignored) {
@@ -161,12 +243,24 @@ public class LocationHelper {
         double lo = l.getLongitude();
         if (la == 0 && lo == 0) return;
 
-        boolean moved = !hasFix;
-        if (hasFix) {
-            float[] dist = new float[1];
-            Location.distanceBetween(lat, lon, la, lo, dist);
-            moved = dist[0] > 120f;          // 走出 120 米以内不折腾
+        // 落在常用厂区范围内：固定用校准的地址和坐标，彻底挡住 GPS 漂移
+        PinnedPlace pin = pinned;
+        if (pin != null && pin.contains(la, lo)) {
+            lat = pin.lat;
+            lon = pin.lon;
+            hasFix = true;
+            inPin = true;
+            address = cleanAddress(pin.address);
+            notifyUpdate();
+            refreshWeatherIfNeeded();
+            return;
         }
+
+        boolean moved = !hasFix || inPin;    // 走出常用厂区要重新取真实地址
+        if (hasFix && !inPin) {
+            moved = distanceMeters(lat, lon, la, lo) > 120f;   // 走出 120 米以内不折腾
+        }
+        inPin = false;
         lat = la;
         lon = lo;
         hasFix = true;
@@ -274,12 +368,10 @@ public class LocationHelper {
     // ---------------- 逆地理 ----------------
 
     private String resolveAddress(double la, double lo) {
-        poi = "";
         String s = systemGeocode(la, lo);
-        if (s != null && s.length() > 1) return s;
-        poi = "";
+        if (s != null && s.length() > 1) return cleanAddress(s);
         s = onlineGeocode(la, lo);
-        if (s != null && s.length() > 1) return s;
+        if (s != null && s.length() > 1) return cleanAddress(s);
         return "";
     }
 
@@ -291,158 +383,196 @@ public class LocationHelper {
             List<Address> list = gc.getFromLocation(la, lo, 5);
             if (list == null || list.isEmpty()) return null;
 
-            // 地址主体只拼：市 + 县（区）+ 路 + 门牌号（按用户要求去掉省级和镇/街道）。
-            // 公司/厂区名单独提取到 poi，由水印统一拼成"…路x号 + 公司名 + 附近"。
+            // 地址格式：市 + 县/区 + 路 + 门牌号 + 厂区/单位名
+            // 不要省级（如"河北省"），不要镇/街道；厂区名由定位 POI 自动带出
             String best = "";
-            String bestPoi = "";
-            for (Address a : list) {
-                StringBuilder base = new StringBuilder();
-                addPart(base, a.getLocality());        // 市（省级已按要求去掉）
-                // 县（区）：个别 ROM 不给 SubAdminArea，此时若 SubLocality 是区/县就用它兜底
-                String district = a.getSubAdminArea();
-                if (district == null || district.trim().length() == 0) {
-                    String sl = a.getSubLocality();
-                    if (sl != null && (sl.endsWith("区") || sl.endsWith("县") || sl.endsWith("市"))) {
-                        district = sl;
-                    }
-                }
-                addPart(base, district);
-                Log.d(TAG, "geo line=" + a.getAddressLine(0) + " | loc=" + a.getLocality()
-                        + " sub=" + a.getSubAdminArea() + " sl=" + a.getSubLocality()
-                        + " th=" + a.getThoroughfare() + " sth=" + a.getSubThoroughfare()
-                        + " fn=" + a.getFeatureName());
-                String road = a.getThoroughfare();     // 路
-                String num = houseNumber(a.getSubThoroughfare());
-                if (num == null) num = houseNumber(a.getFeatureName());   // 门牌号常藏在 FeatureName 里
-                // 部分系统（如 vivo）只给一整行地址、不给结构化路名：从整行里抠"某某路12号"
-                if (road == null || road.trim().length() == 0) {
-                    String rn = roadFromLine(a.getAddressLine(0));
-                    if (rn != null) {
-                        road = rn;
-                        if (rn.endsWith("号")) num = null;   // 门牌已经含在路名里
-                        Log.d(TAG, "geo road fallback=" + road);
-                    }
-                }
-                if (road != null && road.trim().length() > 0) {
-                    addPart(base, road);
-                    if (num != null) addPart(base, num);
-                } else {
-                    // 没有路名时才退回镇/街道，避免地址只剩"市+县"
-                    addPart(base, a.getSubLocality());
-                    if (num != null) addPart(base, num);
-                }
-                if (base.length() > best.length()) {
-                    best = base.toString();
-                    bestPoi = orgOf(a);
+            int bestScore = Integer.MIN_VALUE;
+            for (int i = 0; i < list.size(); i++) {
+                Address a = list.get(i);
+                String city = a.getLocality();
+                String county = countyPart(a);           // 县/区（不含镇、街道）
+                String road = a.getThoroughfare();
+                String num = a.getSubThoroughfare();
+                if (!nonEmpty(num)) num = houseNumber(a.getFeatureName());
+                String s = composeAddress(city, county, road, num,
+                        a.getFeatureName(), a.getPremises(), a.getAddressLine(0));
+                if (s.length() <= 1) continue;
+
+                String baseOnly = composeAddress(city, county, road, num, null, null, null);
+                boolean hasSite = s.length() > baseOnly.length();
+
+                // 打分：道路/门牌/县区越全越好；同分时排在前面的结果优先（相关性更高），
+                // 不再"谁更长选谁"，避免选到相邻厂区的 POI
+                int score = ((nonEmpty(city) ? 1 : 0) + (nonEmpty(county) ? 1 : 0)
+                        + (nonEmpty(road) ? 4 : 0) + (nonEmpty(num) ? 3 : 0)) * 10
+                        - i * 4 + (hasSite ? 2 : 0);
+                if (s.length() > 70) score -= 5;
+                if (score > bestScore) {
+                    bestScore = score;
+                    best = s;
                 }
             }
-            if (bestPoi != null && bestPoi.length() > 0) poi = bestPoi;
-            String s = best.replace("中华人民共和国", "").trim();
-            s = stripLeadingProvince(s);   // 兜底：个别 ROM 会把省名塞进其他字段
-            if (s.length() > 60) s = s.substring(0, 60);
-            return s.length() > 1 ? s : null;
+            return best.length() > 1 ? best : null;
         } catch (Throwable t) {
             return null;
         }
     }
 
-    /** 从一条逆地理结果里抠出公司/厂区/单位名；抠不到返回 null */
-    private static String orgOf(Address a) {
-        String cand = orgName(a.getFeatureName());
-        if (cand != null) return cand;
-        // FeatureName 没有时，把整行地址里的行政区、道路、门牌都剔掉，剩下的尾巴多半就是 POI
-        String line = a.getAddressLine(0);
-        if (line == null || line.length() < 4) return null;
-        String tail = line;
-        String[] cut = {a.getCountryName(), a.getAdminArea(), a.getLocality(),
-                a.getSubAdminArea(), a.getSubLocality(), a.getThoroughfare(),
-                a.getSubThoroughfare(), a.getPremises()};
-        for (String c : cut) {
-            if (c != null && c.trim().length() > 1) tail = tail.replace(c.trim(), "");
+    /** 取县/区级字段：优先 SubAdminArea，其次 SubLocality（仅当它是区/县/旗），都不行再从整行地址里抠 */
+    private static String countyPart(Address a) {
+        if (a == null) return null;
+        String sa = a.getSubAdminArea();
+        if (nonEmpty(sa)) {
+            String t = sa.trim();
+            if (!isTownName(t)) return t;
         }
-        return orgName(tail);
+        String sl = a.getSubLocality();
+        if (nonEmpty(sl)) {
+            String t = sl.trim();
+            if (!isTownName(t) && (t.endsWith("区") || t.endsWith("县") || t.endsWith("旗"))) return t;
+        }
+        return extractCountyFromLine(a.getAddressLine(0));
     }
 
-    /** 判断一段文字是不是公司/厂区/单位名：剥掉门牌号、"在…附近"这类描述后仍像名字才要 */
-    private static String orgName(String raw) {
-        if (raw == null) return null;
-        String t = raw.trim();
-        if (t.length() < 3) return null;
-        t = t.replaceAll("^(中华人民共和国|中国)", "").trim();
-        t = t.replaceAll("^[,，、\\s在]+", "").replaceAll("[,，、\\s]+$", "");
-        if (t.endsWith("附近")) t = t.substring(0, t.length() - 2).trim();
-        // 结尾是数字门牌（"…材料库6号"）：把号码剥掉，前面那段才是名字
-        int i = t.lastIndexOf('号');
-        if (i > 0) {
-            int st = i;
-            while (st > 0 && Character.isDigit(t.charAt(st - 1))) st--;
-            if (st < i) t = t.substring(0, st).trim();
-        }
-        t = t.replaceAll("^[,，、\\s]+", "").replaceAll("[,，、\\s]+$", "");
-        // 去掉粘在前面的省/市/区/县（少数 ROM 会把整条地址塞进 FeatureName）
-        t = t.replaceAll("^(?:[\\u4e00-\\u9fa5]{2,6}(?:省|市|区|县)){1,3}", "").trim();
-        // 去掉粘在前面的镇/乡/街道/村（"西王镇天诚电子…" → "天诚电子…"）
-        t = t.replaceAll("^(?:[\\u4e00-\\u9fa5]{1,6}(?:镇|乡|街道|村))+", "").trim();
-        // 系统常把相邻两个地点拼成一串（"天诚电子手机维修迎宾公园"）：只留最近的一个
-        t = firstPlaceName(t);
-        if (t.length() < 3 || t.length() > 24) return null;
-        if (t.matches("^[0-9\\-—]+$")) return null;
-        // 以行政区/道路/门牌结尾的是地址片段，不是公司名
-        String[] admin = {"省", "市", "县", "区", "镇", "乡", "街道", "路", "街", "道", "巷", "村", "号", "组"};
-        for (String k : admin) {
-            if (t.endsWith(k)) return null;
-        }
-        return t;
+    private static boolean isTownName(String s) {
+        if (s == null) return false;
+        return s.endsWith("镇") || s.endsWith("乡") || s.endsWith("街道");
     }
 
-    /** 从一整行地址里抠"某某路12号"：结构化字段缺失时兜底，行政区名和公司名不算 */
-    private static String roadFromLine(String line) {
-        if (line == null || line.length() < 4) return null;
-        String s = line.replace("附近", "").replace("在", "");
-        // 路名里不允许出现省/市/区/县/镇/乡/村这些行政字，避免把"市冀州区"吃进去
-        Matcher m = Pattern.compile("([^省市区县镇乡村0-9]{2,10}(?:大道|大街|公路|路|街|道|巷))([0-9]{1,5}号)?")
-                .matcher(s);
-        String withNum = null;
-        String any = null;
-        while (m.find()) {
-            any = m.group();
-            if (m.group(2) != null) withNum = m.group();
+    /** 从整行地址里抠出"XX县/XX区/XX旗"（仅作字段缺失时的兜底） */
+    private static String extractCountyFromLine(String line) {
+        if (line == null) return null;
+        String s = line.trim();
+        int p = s.indexOf('市');
+        int from = p >= 0 ? p + 1 : 0;
+        int best = -1;
+        char[] ends = {'区', '县', '旗'};
+        for (char c : ends) {
+            int i = s.indexOf(c, from);
+            if (i >= 0 && (best < 0 || i < best)) best = i;
         }
-        return withNum != null ? withNum : any;
+        if (best < 0) return null;
+        String c = s.substring(from, best + 1);
+        if (c.length() < 2 || c.length() > 8) return null;
+        if (c.contains("省") || c.contains("市") || c.contains("镇")) return null;
+        return c;
     }
 
     /**
-     * 一串里拼了两个以上地点时，只保留最近的一个：
-     * 从最早出现的"公司/厂/店/维修/超市…"这类经营主体后缀处截断。
-     * 例："天诚电子手机维修迎宾公园" → "天诚电子手机维修"。
+     * 拼接最终地址：市 + 县/区 + 路 + 门牌号 + 厂区/单位名。
+     * 纯字符串静态方法，便于单测。
      */
-    private static String firstPlaceName(String t) {
-        if (t == null || t.length() < 6) return t;
-        String[] biz = {"有限责任公司", "股份有限公司", "有限公司", "分公司", "公司",
-                "工厂", "机械厂", "修理厂", "超市", "商店", "商行", "门市",
-                "药店", "诊所", "医院", "学校", "幼儿园", "银行", "酒店", "宾馆", "饭店",
-                "维修部", "维修", "服务部", "经营部", "合作社", "工作室"};
-        int cut = -1;
-        for (String k : biz) {
-            int i = t.indexOf(k);
-            if (i < 0) continue;
-            int end = i + k.length();
-            if (cut < 0 || end < cut) cut = end;
-        }
-        if (cut > 0 && cut < t.length()) return t.substring(0, cut).trim();
-        return t;
+    static String composeAddress(String city, String county, String road, String num,
+                                 String featureName, String premises, String addressLine) {
+        StringBuilder base = new StringBuilder();
+        addPart(base, city);
+        addPart(base, county);
+        addPart(base, road);
+        addPart(base, num);
+        String baseStr = base.toString();
+        String site = pickSiteName(featureName, premises, addressLine, baseStr);
+        String full = site == null ? baseStr : baseStr + site;
+        full = cleanAddress(full);
+        if (full.length() > 70) full = full.substring(0, 70);
+        return full;
     }
 
-    /** 门牌号统一成"x号"：部分 ROM 只给"6"，也要补成"6号" */
+    /** 厂区/单位名：优先 FeatureName，其次 Premises，最后从整行地址"号"后面取 */
+    static String pickSiteName(String featureName, String premises, String addressLine, String base) {
+        String s = siteCandidate(featureName, base);
+        if (s != null) return s;
+        s = siteCandidate(premises, base);
+        if (s != null) return s;
+        if (addressLine != null) {
+            int i = addressLine.lastIndexOf('号');
+            if (i > 0 && i + 1 < addressLine.length()) {
+                s = siteCandidate(addressLine.substring(i + 1), base);
+                if (s != null) return s;
+            }
+            // 整行地址没有门牌号时，从行政区之后直接取地点名
+            String line = cleanAddress(addressLine);
+            if (line != null && base != null && base.length() > 0 && line.startsWith(base)) {
+                s = siteCandidate(line.substring(base.length()), base);
+                if (s != null) return s;
+            }
+        }
+        return null;
+    }
+
+    /** 过滤门牌号、道路名、行政区名，只留下像厂区/单位的名称 */
+    private static String siteCandidate(String raw, String base) {
+        if (raw == null) return null;
+        String s = raw.trim();
+        if (s.isEmpty()) return null;
+        int hn = s.lastIndexOf('号');
+        if (hn >= 0) {
+            if (hn == s.length() - 1) return null;      // 纯门牌号（"61号"），不是厂区名
+            s = s.substring(hn + 1).trim();             // "发展新路61号河北正禹…"取号后面的部分
+        }
+        while (s.length() > 0 && " ，,、:：-—".indexOf(s.charAt(0)) >= 0) s = s.substring(1).trim();
+        // 系统整行地址常在门牌号后带镇/村名，再跟厂区名，先把镇/村前缀剥掉
+        s = stripAdminPrefix(s);
+        // 一条里塞了两个厂区（"…有限公司XX有限公司"）时，只留紧挨门牌号的第一个
+        s = collapseDoubleOrg(s);
+        // 店铺/公园等两个不同地点直接粘在一起时，只留第一个
+        s = trimExtraPoi(s);
+        while (s.length() > 0 && " ，,、:：-—".indexOf(s.charAt(0)) >= 0) s = s.substring(1).trim();
+        if (s.length() < 2 || s.length() > 30) return null;
+        if (s.startsWith("中国") || s.equals("中华人民共和国")) return null;
+        if (base != null && base.length() > 0 && base.contains(s)) return null;
+        if (isAdministrativeName(s) || isRoadOrNumber(s)) return null;
+        return s;
+    }
+
+    /** 去掉厂区名前面粘着的镇/乡/街道/村/社区前缀（如"侯口镇河北中润…"→"河北中润…"） */
+    private static String stripAdminPrefix(String raw) {
+        if (raw == null) return null;
+        String cur = raw.trim();
+        for (int round = 0; round < 3; round++) {
+            String[] marks = {"街道", "镇", "乡", "村", "社区"};
+            int cut = -1;
+            for (String m : marks) {
+                int i = cur.indexOf(m);
+                // 只认开头几个字里的行政词，避免误伤公司名中间的字
+                if (i >= 0 && i <= 4 && (cut < 0 || i + m.length() < cut)) {
+                    cut = i + m.length();
+                }
+            }
+            if (cut <= 0 || cut >= cur.length()) break;
+            String rest = cur.substring(cut).trim();
+            if (rest.length() < 2) break;
+            cur = rest;
+        }
+        return cur;
+    }
+
+    private static boolean isAdministrativeName(String s) {
+        if (s == null) return false;
+        String[] tails = {"省", "市", "区", "县", "镇", "乡", "街道", "村", "社区",
+                "自治区", "自治州", "自治县", "自治旗", "旗"};
+        for (String t : tails) {
+            if (s.endsWith(t)) return true;
+        }
+        return false;
+    }
+
+    private static boolean isRoadOrNumber(String s) {
+        if (s == null) return false;
+        if (s.endsWith("路") || s.endsWith("街") || s.endsWith("大道") || s.endsWith("巷")
+                || s.endsWith("弄") || s.endsWith("胡同") || s.endsWith("段") || s.endsWith("号")) {
+            return true;
+        }
+        // 楼栋/门牌描述（"1号楼""2栋""3单元"）不算厂区名
+        if (s.matches(".*(号楼|号院|栋|幢|单元|层|室)$")) return true;
+        return s.matches("[0-9A-Za-z\\-]+");
+    }
+
+    /** 从 FeatureName 里只提取门牌号（如"61号"），忽略公司/厂区名 */
     private static String houseNumber(String fn) {
         if (fn == null) return null;
         String s = fn.trim();
-        if (s.length() == 0) return null;
         int i = s.lastIndexOf('号');
-        if (i <= 0) {
-            if (s.matches("^[0-9]{1,5}$")) return s + "号";
-            return null;
-        }
+        if (i <= 0) return null;
         int start = i;
         while (start > 0) {
             char c = s.charAt(start - 1);
@@ -451,6 +581,101 @@ public class LocationHelper {
         }
         String num = s.substring(start, i + 1);
         return num.length() <= 8 ? num : null;
+    }
+
+    /** 统一地址清洗：去省名、去镇/乡/街道、只留第一个厂区名。所有出口都走这里 */
+    public static String cleanAddress(String s) {
+        if (s == null) return "";
+        String t = s.replace("中华人民共和国", "").trim();
+        t = stripLeadingProvince(t);
+        t = stripTownTokens(t);
+        t = collapseDoubleOrg(t);
+        t = trimExtraPoi(t);
+        // 在线逆地理常带「……在XX公司附近」，去掉「在/附近」只留门牌号 + 厂区名
+        if (t.endsWith("附近")) {
+            t = t.substring(0, t.length() - 2).trim();
+            t = t.replaceAll("(?<=[号路街巷])在(?=[^在]{2,})", "");
+        }
+        while (t.length() > 0 && " ，,、:：-—".indexOf(t.charAt(0)) >= 0) t = t.substring(1).trim();
+        return t;
+    }
+
+    /** 常见地点/单位结尾词；用于识别一条地址里连着拼出的第二个地点 */
+    private static final String[] POI_ENDINGS = {
+            "有限责任公司", "股份有限公司", "有限公司", "股份公司", "分公司",
+            "维修服务中心", "客户服务中心", "服务中心", "维修服务部", "维修部", "维修店", "维修站",
+            "营业厅", "服务站", "加油站", "充电站", "检测站", "收费站", "客运站",
+            "火车站", "汽车站", "地铁站", "停车场", "村委会", "居委会", "派出所",
+            "交警队", "消防队", "税务局", "供电所", "政务中心", "行政大厅",
+            "大药房", "便利店", "专卖店", "旗舰店", "门市部", "经营部", "事务所",
+            "加工厂", "制造厂", "机械厂", "产业园", "工业园", "开发区", "工业区",
+            "名苑", "茗苑", "小区", "家园", "花园", "公园", "广场", "市场", "超市",
+            "酒店", "宾馆", "饭店", "餐厅", "药房", "药店", "学校", "中学", "小学",
+            "幼儿园", "大学", "学院", "医院", "诊所", "卫生院", "银行", "信用社",
+            "影院", "影城", "网吧", "公司", "集团", "工厂", "厂区", "园区",
+            "基地", "农场", "大厦", "公寓", "商场", "集市", "维修", "门店", "商店", "商行"
+    };
+
+    /**
+     * 一条地址末尾连着两个不同地点（如"天诚电子手机维修迎宾公园"）时，
+     * 只保留第一个（最近的一个）：从市/县/区/号之后的地点名里找结尾词，
+     * 出现两段及以上互不相连的地点就从第一段结尾截断。
+     */
+    static String trimExtraPoi(String s) {
+        if (s == null || s.length() < 6) return s;
+        int from = 0;
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c == '市' || c == '县' || c == '区' || c == '号') from = i + 1;
+        }
+        if (from >= s.length() - 1) return s;
+
+        int[][] raw = new int[128][2];
+        int n = 0;
+        for (String kw : POI_ENDINGS) {
+            int p = from;
+            int hit;
+            while ((hit = s.indexOf(kw, p)) >= 0 && n < raw.length) {
+                raw[n][0] = hit;
+                raw[n][1] = hit + kw.length();
+                n++;
+                p = hit + 1;
+            }
+        }
+        if (n == 0) return s;
+        for (int i = 0; i < n; i++) {
+            for (int j = i + 1; j < n; j++) {
+                if (raw[j][0] < raw[i][0]) {
+                    int a = raw[i][0], b = raw[i][1];
+                    raw[i][0] = raw[j][0]; raw[i][1] = raw[j][1];
+                    raw[j][0] = a; raw[j][1] = b;
+                }
+            }
+        }
+        int segs = 0;
+        int[] segEnd = new int[128];
+        for (int i = 0; i < n; i++) {
+            if (segs == 0 || raw[i][0] > segEnd[segs - 1] + 1) {
+                segEnd[segs++] = raw[i][1];
+            } else if (raw[i][1] > segEnd[segs - 1]) {
+                segEnd[segs - 1] = raw[i][1];
+            }
+        }
+        if (segs >= 2 && segEnd[0] < s.length()) {
+            return s.substring(0, segEnd[0]).trim();
+        }
+        return s;
+    }
+
+    /** 去掉地址里所有"XX镇 / XX乡 / XX街道"（含门牌号后面粘着的） */
+    static String stripTownTokens(String s) {
+        if (s == null || s.length() < 3) return s;
+        String t = s;
+        // 开头的 XX镇/XX乡/XX街道
+        t = t.replaceAll("^[^市县区路号]{1,6}?(?:镇|乡|街道)", "");
+        // 紧跟在 市/县/区/号 后面的 XX镇/XX乡/XX街道，不跨过其他行政/道路字段
+        t = t.replaceAll("(?<=[市县区号])[^市县区路号]{1,6}?(?:镇|乡|街道)", "");
+        return t.trim();
     }
 
     /** 兜底：去掉开头的省级行政区名（省/自治区）；直辖市名本身即城市名，保留不动 */
@@ -582,8 +807,12 @@ public class LocationHelper {
         return best;
     }
 
+    private static boolean nonEmpty(String s) {
+        return s != null && s.trim().length() > 0;
+    }
+
     /** 逐段拼接，已经在里面的就不再追加，避免同名重复 */
-    private void addPart(StringBuilder sb, String part) {
+    private static void addPart(StringBuilder sb, String part) {
         if (part == null) return;
         String p = part.trim();
         if (p.isEmpty()) return;
@@ -616,8 +845,8 @@ public class LocationHelper {
             // 省级不拼（用户要求去掉"河北省"这类省名）；直辖市本身即城市，city 为空时用它兜底
             if (city.length() > 1) sb.append(city);
             else if (isMunicipality(prov)) sb.append(prov);
-            if (loc.length() > 1 && !sb.toString().contains(loc)) sb.append(loc);
-            return sb.length() > 0 ? sb.toString() : null;
+            if (loc.length() > 1 && !isTownName(loc) && !sb.toString().contains(loc)) sb.append(loc);
+            return sb.length() > 0 ? cleanAddress(sb.toString()) : null;
         } catch (Throwable t) {
             return null;
         }

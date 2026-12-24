@@ -3,38 +3,38 @@
 一款轻量的 Android 水印相机：按下快门即在照片上烧录**天气、经纬度、地址、工程名称与时间**水印，用于施工记录、工程打卡、现场取证。
 
 - 包名：`com.xiaohuang.watercam`
-- 版本：11.0（versionCode 74）
-- 最低支持：Android 7.0（API 24），targetSdk 33
+- 版本：12.0（versionCode 120）
+- 最低支持：Android 7.0（API 24），targetSdk 34
 
 ## 功能
 
 - **双水印样式**：施工记录样式（信息带）、打卡样式（角标），白/黑两套配色，可切换横竖构图。
-- **地址格式化**：按 `市 + 县(区) + 路 + 门牌号 + 公司名 + 附近` 输出，例如 `衡水市冀州区纬二路6号世耀工程附近`；同一时刻只保留**最近的一个地点**，不会把两个 POI 连成一句。
+- **地址格式化**：按 `市 + 县(区) + 路 + 门牌号 + 公司名` 输出，例如 `衡水市冀州区纬二路6号世耀工程`；同一时刻只保留**最近的一个地点**，自动去掉末尾「在XX附近」，不会把两个 POI 连成一句。
 - **定位**：系统 `LocationManager` 取经纬度；逆地理优先用系统 `Geocoder`，字段不足时回退到 BigDataCloud，全部失败才显示“正在定位”。
 - **天气**：Open-Meteo 为主，wttr.in 备用，取温度与天气现象。
-- **拍摄**：前后摄切换、闪光灯、双指捏合变焦（1x～相机上限，双击复位 1x，成片跟随缩放）。
+- **拍摄与变焦**：前后摄切换、闪光灯、双指捏合变焦（1×～相机上限，双击 1×↔2×，切换摄像头复位 1×，成片跟随缩放，顶部圆形角标显示倍率）。
+- **横竖屏所见即所得**：预览水印与成片位置一致（贴画面底边 3%）；16:9 横屏取景框贴前置摄像头侧、快门栏常驻充电口侧黑边；4:3 横屏取景框按物理屏幕正中定位；拍照按钮居黑边正中（76dp），翻转/分享加大并加粗；两种横屏之间直接翻转即时重排。
 - **拍完就地确认**：不弹窗、不转场，画面尺寸与位置保持不变；快门原位变「确认」，左边「重拍」、右边「分享」，返回键等同重拍。
 - **控制区**：每个按钮都带中文标签（闪光灯 / 设置 / 切换 / 分享），图标只做辅助；闪光灯开启时按钮整体变琥珀色，快门按下有内缩反馈。
-- **可调项**：水印位置（九宫格）、字号、透明度、纸张比例、工程名文字。
+- **可调项**：水印位置（九宫格）、字号、透明度、纸张比例、工程名文字、常用厂区准确地址锁定。
 
 ## 目录结构
 
 ```
-AndroidManifest.xml           清单（权限、启动 Activity）
+AndroidManifest.xml           清单（权限、启动 Activity，v12.0 / versionCode 120）
 java/com/xiaohuang/watercam/
-  MainActivity.java           相机控制、拍照保存、UI 交互（约 1600 行）
+  MainActivity.java           相机控制、变焦、横竖屏取景布局、拍照保存、UI 交互
   LocationHelper.java         定位、逆地理、地址归一化（poi/orgName/firstPlaceName）
   WatermarkRenderer.java      水印绘制（composeAddress 统一地址排版）
   Prefs.java                  参数持久化
-  IconBtn.java                带文字说明的控制按钮（图标 + 标签 + 状态底色）
 res/
-  drawable/                   按钮、卡片、图标等矢量 XML
-  layout/ layout-land/        主界面、设置弹窗、确认页
+  drawable/                   按钮、卡片、图标、倍率角标等矢量 XML
+  layout/                     主界面、设置弹窗（含 zoomBadge）
   mipmap-*/ic_launcher.png    启动图标（5 档密度）
   values/                     字符串与主题
-build.sh                      原构建脚本（build-tools 34 / android-34）
-build_local.sh                本机可用构建脚本（build-tools 33 / android-33）
-.github/workflows/            GitHub Actions 构建流水线
+build.sh                      原构建脚本（build-tools 34 / android-34，兼容 Windows 本机）
+build_local.sh                本机/CI 通用构建脚本（默认 build-tools 34 / android-34）
+.github/workflows/            GitHub Actions 构建与发布流水线
 ```
 
 ## 构建
@@ -43,12 +43,12 @@ build_local.sh                本机可用构建脚本（build-tools 33 / androi
 
 依赖：
 
-- JDK 11
-- Android SDK：`build-tools/33.0.2`、`platforms/android-33/android.jar`
+- JDK 11 或 17
+- Android SDK：`build-tools/34.0.0`、`platforms/android-34`
 
 ```bash
-# 按本机 SDK / JDK 路径调整 build_local.sh 顶部的 JAVA_HOME、SDK、BT
-./build_local.sh                        # 输出 世耀工程相机-v10.7.apk
+# 按本机 SDK / JDK 路径调整脚本顶部的 JAVA_HOME、SDK、BT
+./build_local.sh                        # 输出 世耀工程相机-v12.0.apk
 ./build_local.sh 我的签名包.apk          # 或指定输出文件名
 ```
 
@@ -56,7 +56,7 @@ build_local.sh                本机可用构建脚本（build-tools 33 / androi
 
 ## 持续集成
 
-`.github/workflows/build-apk.yml`：推送 `v*` 标签或手动触发（Actions → Build APK → Run workflow）时，在 `ubuntu-latest` 上安装 JDK 11、build-tools 33.0.2、android-33，执行 `build_local.sh` 出包；产物上传到 Actions Artifacts，打标签时再自动创建 Release 并附上 APK。
+`.github/workflows/build-apk.yml`：推送 `main`、推送 `v*` 标签或手动触发（Actions → Build APK → Run workflow）时，在 `ubuntu-latest` 上安装 JDK 17、build-tools 34.0.0、android-34，读取清单中的 `versionName` 生成 `shiyao-watercam-v{版本}.apk`；产物上传到 Actions Artifacts，并按版本号自动创建/更新同名 Release（仅在 APK 已签名时附带 APK 下载）。
 
 签名需要仓库 Secrets（Settings → Secrets and variables → Actions）：
 
@@ -66,7 +66,7 @@ build_local.sh                本机可用构建脚本（build-tools 33 / androi
 | `KS_PASS` | keystore 口令 |
 | `KEY_PASS` | key 口令（与上面相同可省略，脚本会回退到 `KS_PASS`） |
 
-没配密钥流水线也能跑通，只是产出未签名 APK，不能直接安装。标签名建议与 `build_local.sh`、`AndroidManifest.xml` 里的 versionName 对齐。
+没配密钥流水线也能跑通，只是产出未签名 APK，不能直接安装；此时 Release 只发更新说明，签名包请从本地构建获取。
 
 ## 使用
 
@@ -77,8 +77,9 @@ build_local.sh                本机可用构建脚本（build-tools 33 / androi
 
 ## 已知限制
 
-- 地址精确到路名/门牌号取决于系统逆地理返回的字段。部分机型在同一坐标只返回“省+市+区+镇+兴趣点”，此时会退化为 `市 + 区 + 兴趣点 + 附近`，这是数据源限制，非应用 bug。
+- 地址精确到路名/门牌号取决于系统逆地理返回的字段。部分机型在同一坐标只返回“省+市+区+镇+兴趣点”，此时会退化为 `市 + 区 + 兴趣点`，这是数据源限制，非应用 bug。
 - 省电模式下后台定位可能被系统限制，建议现场保持应用在前台。
+- 无 root 环境下无法自动注入多指手势做真机自动化验证；变焦链路已通过双击 1×↔2× 实拍对照核验预览与成片一致。
 
 ## 许可
 
