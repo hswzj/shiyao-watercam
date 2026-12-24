@@ -3,7 +3,7 @@ package com.xiaohuang.watercam;
 import android.Manifest;
 import android.app.Activity;
 import android.app.Dialog;
-import android.app.DownloadManager;
+import android.content.ClipData;
 import android.content.BroadcastReceiver;
 import android.content.ContentValues;
 import android.content.Context;
@@ -11,7 +11,6 @@ import android.content.DialogInterface;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.res.ColorStateList;
-import android.database.Cursor;
 import android.content.res.Configuration;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.LayerDrawable;
@@ -40,7 +39,6 @@ import android.media.ImageReader;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
-import android.os.Environment;
 import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.Looper;
@@ -71,6 +69,7 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 import java.io.ByteArrayInputStream;
+import java.io.File;
 import java.io.OutputStream;
 import java.nio.ByteBuffer;
 import java.text.SimpleDateFormat;
@@ -144,8 +143,6 @@ public class MainActivity extends Activity implements TextureView.SurfaceTexture
     /** GitHub 自动更新：静默检测，由用户决定是否下载安装 */
     private boolean updateChecking = false;
     private boolean updateDialogOpen = false;
-    private DownloadManager updateDownloadMgr;
-    private long updateDownloadId = -1;
 
     private final Runnable clock = new Runnable() {
         @Override
@@ -287,14 +284,6 @@ public class MainActivity extends Activity implements TextureView.SurfaceTexture
         refreshWatermarkPreview();
 
         // 打开应用后台静默检查 GitHub 新版本，有新版才弹窗
-        updateDownloadMgr = (DownloadManager) getSystemService(DOWNLOAD_SERVICE);
-        // Android 13+ 动态注册非系统广播必须声明导出属性，否则启动即 SecurityException
-        IntentFilter downloadFilter = new IntentFilter(DownloadManager.ACTION_DOWNLOAD_COMPLETE);
-        if (Build.VERSION.SDK_INT >= 33) {
-            registerReceiver(updateReceiver, downloadFilter, Context.RECEIVER_NOT_EXPORTED);
-        } else {
-            registerReceiver(updateReceiver, downloadFilter);
-        }
         checkUpdate(false);
     }
 
@@ -386,10 +375,6 @@ public class MainActivity extends Activity implements TextureView.SurfaceTexture
     @Override
     protected void onDestroy() {
         super.onDestroy();
-        try {
-            unregisterReceiver(updateReceiver);
-        } catch (Throwable ignored) {
-        }
         if (bgThread != null) {
             bgThread.quitSafely();
             bgThread = null;
@@ -2267,69 +2252,42 @@ public class MainActivity extends Activity implements TextureView.SurfaceTexture
         }
     }
 
-    /** 仅在用户点「立即更新」后调用系统下载管理器，不自动安装 */
-    private void startUpdateDownload(UpdateChecker.Release rel) {
-        if (updateDownloadMgr == null) {
-            updateDownloadMgr = (DownloadManager) getSystemService(DOWNLOAD_SERVICE);
-        }
-        if (updateDownloadMgr == null) {
-            toast("系统下载服务不可用", 2500);
-            return;
-        }
-        try {
-            DownloadManager.Request req = new DownloadManager.Request(Uri.parse(rel.apkUrl));
-            req.setTitle("世耀工程相机 v" + rel.version);
-            req.setDescription("正在下载新版本安装包");
-            req.setMimeType("application/vnd.android.package-archive");
-            req.setAllowedNetworkTypes(DownloadManager.Request.NETWORK_WIFI
-                    | DownloadManager.Request.NETWORK_MOBILE);
-            req.setNotificationVisibility(
-                    DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
-            req.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS,
-                    "shiyao-watercam-v" + rel.version + ".apk");
-            updateDownloadId = updateDownloadMgr.enqueue(req);
-            toast("已开始下载 v" + rel.version + "，完成后会提示安装", 3000);
-        } catch (Throwable t) {
-            toast("下载失败，请检查网络或到 GitHub 手动下载", 3000);
-        }
+    /** 仅在用户点「立即更新」后自行后台下载，完成后拉起系统安装器，不静默安装 */
+    private void startUpdateDownload(final UpdateChecker.Release rel) {
+        toast("正在下载 v" + rel.version + "…", 2500);
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                File dir = getExternalFilesDir("update");
+                final boolean ok = dir != null
+                        && UpdateChecker.downloadApk(rel.apkUrl, new File(dir, "update.apk"));
+                ui.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (isFinishing() || isDestroyed()) return;
+                        if (ok) {
+                            installApk();
+                        } else {
+                            toast("下载失败，请检查网络或到 GitHub 手动下载", 3500);
+                        }
+                    }
+                });
+            }
+        }).start();
     }
 
-    private final BroadcastReceiver updateReceiver = new BroadcastReceiver() {
-        @Override
-        public void onReceive(Context context, Intent intent) {
-            long id = intent.getLongExtra(DownloadManager.EXTRA_DOWNLOAD_ID, -1);
-            if (id < 0 || id != updateDownloadId || updateDownloadMgr == null) return;
-            updateDownloadId = -1;
-            DownloadManager.Query query = new DownloadManager.Query();
-            query.setFilterById(id);
-            Cursor c = updateDownloadMgr.query(query);
-            if (c == null) return;
-            try {
-                if (c.moveToFirst()) {
-                    int status = c.getInt(c.getColumnIndex(DownloadManager.COLUMN_STATUS));
-                    if (status == DownloadManager.STATUS_SUCCESSFUL) {
-                        Uri uri = updateDownloadMgr.getUriForDownloadedFile(id);
-                        if (uri != null) installApk(uri);
-                    } else {
-                        toast("更新包下载失败，请重试或手动下载", 3000);
-                    }
-                }
-            } finally {
-                c.close();
-            }
-        }
-    };
-
     /** 拉起系统安装器，最终是否安装仍由用户在系统弹窗里确认 */
-    private void installApk(Uri uri) {
+    private void installApk() {
         try {
+            Uri uri = Uri.parse("content://" + getPackageName() + ".updatefile/update.apk");
             Intent intent = new Intent(Intent.ACTION_VIEW);
             intent.setDataAndType(uri, "application/vnd.android.package-archive");
             intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            intent.setClipData(ClipData.newRawUri("apk", uri));
             intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
             startActivity(intent);
         } catch (Throwable t) {
-            toast("无法打开安装器，请在手机「下载」目录手动安装 APK", 3500);
+            toast("无法打开安装器，请到 GitHub Releases 手动下载安装", 3500);
         }
     }
 }

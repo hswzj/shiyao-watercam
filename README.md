@@ -3,7 +3,7 @@
 一款轻量的 Android 水印相机：按下快门即在照片上烧录**天气、经纬度、地址、工程名称与时间**水印，用于施工记录、工程打卡、现场取证。
 
 - 包名：`com.xiaohuang.watercam`
-- 版本：12.3（versionCode 123）
+- 版本：12.4（versionCode 124）
 - 最低支持：Android 7.0（API 24），targetSdk 34
 
 ## 功能
@@ -17,15 +17,16 @@
 - **拍完就地确认**：不弹窗、不转场，画面尺寸与位置保持不变；快门原位变「确认」，左边「重拍」、右边「分享」，返回键等同重拍。
 - **控制区**：每个按钮都带中文标签（闪光灯 / 设置 / 切换 / 分享），图标只做辅助；闪光灯开启时按钮整体变琥珀色，快门按下有内缩反馈。
 - **可调项**：水印位置（九宫格）、字号、透明度、纸张比例、工程名文字、常用厂区准确地址锁定。
-- **自动更新**：打开应用后台静默检查 GitHub Releases 最新版本；发现更高版本时弹窗展示更新日志，提供「立即更新 / 以后再说 / 忽略此版本」，绝不自动下载或安装；确认后交由系统下载管理器下载 APK，下载完成再经系统安装器由用户确认安装。设置页也有「检查新版本」手动入口。
+- **自动更新**：打开应用后台静默检查 GitHub Releases 最新版本；发现更高版本时弹窗展示更新日志，提供「立即更新 / 以后再说 / 忽略此版本」，绝不自动下载或安装；确认后由应用内后台下载 APK，完成后经 FileProvider 拉起系统安装器，由用户确认安装。设置页也有「检查新版本」手动入口。
 
 ## 目录结构
 
 ```
-AndroidManifest.xml           清单（权限、启动 Activity，v12.3 / versionCode 123）
+AndroidManifest.xml           清单（权限、启动 Activity，v12.4 / versionCode 124）
 java/com/xiaohuang/watercam/
   MainActivity.java           相机控制、变焦、横竖屏取景布局、拍照保存、UI 交互、更新流程
-  UpdateChecker.java          GitHub Releases 版本检测、更新日志解析与版本比较
+  UpdateChecker.java          GitHub Releases 版本检测、更新日志解析、版本比较与 APK 下载
+  UpdateFileProvider.java     仅暴露更新包的 ContentProvider，用于授权系统安装器读取
   LocationHelper.java         定位、逆地理、地址归一化（poi/orgName/firstPlaceName）
   WatermarkRenderer.java      水印绘制（composeAddress 统一地址排版）
   Prefs.java                  参数持久化（含忽略版本记录）
@@ -50,7 +51,7 @@ build_local.sh                本机/CI 通用构建脚本（默认 build-tools 
 
 ```bash
 # 按本机 SDK / JDK 路径调整脚本顶部的 JAVA_HOME、SDK、BT
-./build_local.sh                        # 输出 世耀工程相机-v12.3.apk
+./build_local.sh                        # 输出 世耀工程相机-v12.4.apk
 ./build_local.sh 我的签名包.apk          # 或指定输出文件名
 ```
 
@@ -76,7 +77,7 @@ build_local.sh                本机/CI 通用构建脚本（默认 build-tools 
 2. 设置中填写工程名称，选择水印样式、位置与配色。
 3. 回到取景界面，等地址行不再显示“正在定位”后按下快门。
 4. 确认页点 √ 保存，成片写入 `Pictures/水印相机/WM_yyyyMMdd_HHmmss.jpg`。
-5. 有新版本时打开应用会弹出更新日志；点「立即更新」后 APK 下载到手机「下载」目录，下载完成按系统提示安装即可覆盖旧版（设置与照片保留）。点「忽略此版本」后不再重复提醒该版本，可在设置页手动重新检查。
+5. 有新版本时打开应用会弹出更新日志；点「立即更新」后自动下载 APK 并拉起系统安装器，按系统提示点「安装」即可覆盖旧版（设置与照片保留）。点「忽略此版本」后不再重复提醒该版本，可在设置页手动重新检查。
 
 ## 已知限制
 

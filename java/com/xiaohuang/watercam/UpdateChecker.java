@@ -4,6 +4,9 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.BufferedReader;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.net.HttpURLConnection;
 import java.net.URL;
@@ -60,6 +63,47 @@ public final class UpdateChecker {
             return parse(sb.toString());
         } catch (Throwable ignored) {
             return null;
+        } finally {
+            if (conn != null) {
+                try {
+                    conn.disconnect();
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+    }
+
+    /** 后台线程调用：自下载 APK 到指定文件，成功返回 true，避免依赖系统 DownloadManager 状态机 */
+    public static boolean downloadApk(String url, File dest) {
+        HttpURLConnection conn = null;
+        File tmp = new File(dest.getParentFile(), "update.apk.part");
+        try {
+            conn = (HttpURLConnection) new URL(url).openConnection();
+            conn.setConnectTimeout(8000);
+            conn.setReadTimeout(15000);
+            conn.setInstanceFollowRedirects(true);
+            conn.setRequestMethod("GET");
+            conn.setRequestProperty("User-Agent", "WaterCam-Update/1.0");
+            if (conn.getResponseCode() != HttpURLConnection.HTTP_OK) {
+                return false;
+            }
+            InputStream in = conn.getInputStream();
+            FileOutputStream out = new FileOutputStream(tmp);
+            byte[] buf = new byte[8192];
+            int n;
+            long total = 0;
+            while ((n = in.read(buf)) > 0) {
+                out.write(buf, 0, n);
+                total += n;
+            }
+            out.close();
+            in.close();
+            if (total < 1024) return false;
+            if (dest.exists() && !dest.delete()) return false;
+            return tmp.renameTo(dest);
+        } catch (Throwable ignored) {
+            tmp.delete();
+            return false;
         } finally {
             if (conn != null) {
                 try {
