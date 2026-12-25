@@ -85,6 +85,7 @@ jobs:
           name: ${{ github.ref_type == 'tag' && github.ref_name || format('v{0}', env.VERSION) }}
           body: |
             世耀工程相机 v${{ env.VERSION }}（versionCode ${{ env.VERSION_CODE }}）
+            - v12.7：验证个人 NAS 更新源下发、SHA256 校验与系统安装会话全流程
             - v12.6：更新源改为「个人 NAS 更新目录优先 + GitHub 兜底」双源并行检测，下载后 SHA256 校验，改用系统安装会话安装（兼容 vivo 等机型）
             - v12.5：打开应用自动检测延后并静默重试一次，提升冷启动更新检测成功率
             - v12.4：改为应用内自下载更新包，修复部分手机系统下载管理器卡在「正在下载」导致不弹安装器的问题
@@ -104,6 +105,7 @@ jobs:
           name: ${{ github.ref_type == 'tag' && github.ref_name || format('v{0}', env.VERSION) }}
           body: |
             世耀工程相机 v${{ env.VERSION }}（versionCode ${{ env.VERSION_CODE }}）
+            - v12.7：验证个人 NAS 更新源下发、SHA256 校验与系统安装会话全流程
             - v12.6：更新源改为「个人 NAS 更新目录优先 + GitHub 兜底」双源并行检测，下载后 SHA256 校验，改用系统安装会话安装（兼容 vivo 等机型）
             - v12.5：打开应用自动检测延后并静默重试一次，提升冷启动更新检测成功率
             - v12.4：改为应用内自下载更新包，修复部分手机系统下载管理器卡在「正在下载」导致不弹安装器的问题
