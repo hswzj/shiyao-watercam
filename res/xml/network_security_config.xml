@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <!-- 仅个人飞牛 NAS 更新源（8088 端口）允许明文 HTTP，其余仍强制 HTTPS -->
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="false">wzj423.wicp.net</domain>
+        <domain includeSubdomains="false">192.168.1.250</domain>
+    </domain-config>
+</network-security-config>

@@ -3,13 +3,10 @@ package com.xiaohuang.watercam;
 import android.Manifest;
 import android.app.Activity;
 import android.app.Dialog;
-import android.content.ClipData;
-import android.content.BroadcastReceiver;
 import android.content.ContentValues;
 import android.content.Context;
 import android.content.DialogInterface;
 import android.content.Intent;
-import android.content.IntentFilter;
 import android.content.res.ColorStateList;
 import android.content.res.Configuration;
 import android.graphics.drawable.Drawable;
@@ -144,6 +141,8 @@ public class MainActivity extends Activity implements TextureView.SurfaceTexture
     private boolean updateChecking = false;
     private boolean updateDialogOpen = false;
     private int updateAutoRetries = 0;
+    /** 已下载待安装的更新包（去系统设置授权「安装未知应用」后回来继续安装） */
+    private File pendingInstallApk;
 
     private final Runnable clock = new Runnable() {
         @Override
@@ -284,7 +283,13 @@ public class MainActivity extends Activity implements TextureView.SurfaceTexture
         applyPinnedPlace();
         refreshWatermarkPreview();
 
-        // 打开应用后台静默检查 GitHub 新版本，有新版才弹窗；稍等启动与网络就绪再查
+        // 打开应用后台静默检查新版本（个人 NAS 更新源优先 + GitHub 兜底），有新版才弹窗
+        UpdateInstaller.setListener(new UpdateInstaller.Listener() {
+            @Override
+            public void onInstallMessage(String message, boolean success) {
+                toast(message, success ? 3000 : 3500);
+            }
+        });
         ui.postDelayed(new Runnable() {
             @Override
             public void run() {
@@ -356,6 +361,14 @@ public class MainActivity extends Activity implements TextureView.SurfaceTexture
         lastRot = -1;
         textureView.setSurfaceTextureListener(this);
 
+        // 用户从系统设置授权「安装未知应用」返回后，继续发起安装会话
+        if (pendingInstallApk != null && pendingInstallApk.isFile()
+                && UpdateInstaller.canInstall(this)) {
+            File apk = pendingInstallApk;
+            pendingInstallApk = null;
+            UpdateInstaller.install(this, apk);
+        }
+
         if (!askedPerm && (!hasCameraPermission() || !hasLocationPermission())) {
             askedPerm = true;
             requestNeededPermissions();
@@ -381,6 +394,7 @@ public class MainActivity extends Activity implements TextureView.SurfaceTexture
     @Override
     protected void onDestroy() {
         super.onDestroy();
+        UpdateInstaller.setListener(null);
         if (bgThread != null) {
             bgThread.quitSafely();
             bgThread = null;
@@ -2269,42 +2283,33 @@ public class MainActivity extends Activity implements TextureView.SurfaceTexture
         }
     }
 
-    /** 仅在用户点「立即更新」后自行后台下载，完成后拉起系统安装器，不静默安装 */
+    /** 仅在用户点「立即更新」后后台下载并做 SHA256 校验，再交由系统安装会话确认安装 */
     private void startUpdateDownload(final UpdateChecker.Release rel) {
         toast("正在下载 v" + rel.version + "…", 2500);
         new Thread(new Runnable() {
             @Override
             public void run() {
-                File dir = getExternalFilesDir("update");
-                final boolean ok = dir != null
-                        && UpdateChecker.downloadApk(rel.apkUrl, new File(dir, "update.apk"));
+                final File apk = new File(new File(getFilesDir(), "update"), "update.apk");
+                final String err = UpdateChecker.downloadApk(rel, apk);
                 ui.post(new Runnable() {
                     @Override
                     public void run() {
                         if (isFinishing() || isDestroyed()) return;
-                        if (ok) {
-                            installApk();
-                        } else {
-                            toast("下载失败，请检查网络或到 GitHub 手动下载", 3500);
+                        if (err != null) {
+                            toast(err, 3500);
+                            return;
                         }
+                        toast("下载完成 · 校验通过，正在打开安装器", 2800);
+                        if (!UpdateInstaller.canInstall(MainActivity.this)) {
+                            pendingInstallApk = apk;
+                            toast("请先允许本应用「安装未知应用」，返回后自动继续", 3500);
+                            UpdateInstaller.openInstallPermissionSettings(MainActivity.this);
+                            return;
+                        }
+                        UpdateInstaller.install(MainActivity.this, apk);
                     }
                 });
             }
         }).start();
-    }
-
-    /** 拉起系统安装器，最终是否安装仍由用户在系统弹窗里确认 */
-    private void installApk() {
-        try {
-            Uri uri = Uri.parse("content://" + getPackageName() + ".updatefile/update.apk");
-            Intent intent = new Intent(Intent.ACTION_VIEW);
-            intent.setDataAndType(uri, "application/vnd.android.package-archive");
-            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-            intent.setClipData(ClipData.newRawUri("apk", uri));
-            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-            startActivity(intent);
-        } catch (Throwable t) {
-            toast("无法打开安装器，请到 GitHub Releases 手动下载安装", 3500);
-        }
     }
 }
